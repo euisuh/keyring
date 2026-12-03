@@ -26,7 +26,7 @@ Keyring is a two-component system: a static frontend and a single-endpoint auth 
 │  /credential  ──▶ credential/index.html                        │
 │  /keyring/    ──▶ keyring/index.html                           │
 │  /            ──▶ 302 /credential?service=otp                  │
-│  /*.jsx       ──▶ static file (30d cache)                      │
+│  /*.js        ──▶ static file (no-cache, revalidate)           │
 │  /keyring/api/──▶ proxy keyring-auth:8080                      │
 └───────────────────────┬─────────────────────────────────────────┘
                         │

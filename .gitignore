@@ -6,3 +6,5 @@ auth/data/
 data/
 app/
 .DS_Store
+node_modules/
+dist/
