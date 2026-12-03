@@ -61,13 +61,14 @@ file is unencrypted.
 **What it does not protect against**
 
 - **Script running in the page while the vault is unlocked.** Examples: a
-  compromised CDN, a malicious browser extension, or another app served from
-  the same origin. Such a script can read decrypted state and use the in-memory
-  keys. The CSP in `nginx.conf` limits script sources to the app's own origin
-  and unpkg.com, and limits fetch and image requests to the app's own origin. It
-  has to allow `'unsafe-inline'` because Babel standalone runs the transpiled
-  code as inline scripts. The CDN scripts have Subresource Integrity hashes.
-  The Google Fonts stylesheet does not.
+  malicious browser extension, a compromised build dependency, or another app
+  served from the same origin. Such a script can read decrypted state and use
+  the in-memory keys. The CSP in `nginx.conf` sets `script-src 'self'`: no
+  inline scripts, no `eval`, no third-party script hosts. The JSX is
+  precompiled and React is vendored at image build time, so no script comes
+  from a CDN. Fetch and image requests are limited to the app's own origin.
+  Styles still allow `'unsafe-inline'` and the Google Fonts stylesheet, which
+  has no Subresource Integrity hash.
 - **The server operator.** The vault password is the same as the login password
   in `KEYRING_CREDENTIAL`. Anyone who can read the server's `.env` and also
   get a copy of the browser's `localStorage` can decrypt the vault.
@@ -75,7 +76,7 @@ file is unencrypted.
   are scoped per origin. Serve Keyring from its own origin, not next to other apps.
 - **The login handoff.** The password sits in plaintext in `sessionStorage`
   between the login page and the vault page. If the vault page never loads
-  (for example, the CDN is down), it stays there until the tab is closed.
+  (for example, a script fails to load), it stays there until the tab is closed.
 - **Clipboard.** Copied TOTP and backup codes stay on the clipboard. The app
   does not clear them.
 - **Brute force per client behind a reverse proxy.** nginx sees the proxy's
