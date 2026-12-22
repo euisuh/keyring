@@ -262,6 +262,8 @@ function AddModal({ onClose, onSave, initial }) {
     if (/^otpauth(?:-migration)?:/i.test(secret.trim())) {
       try {
         const entry = parseOtpAuth(secret, initial);
+        entry.issuer = issuer.trim() || entry.issuer;
+        entry.account = account.trim() || entry.account;
         onSave({ id: initial?.id || crypto.randomUUID(), ...entry, tone: initial?.tone || autoTone(entry.issuer), fav: initial?.fav || false });
       } catch (error) { setErr(error.message); }
       return;
@@ -325,7 +327,14 @@ function AddModal({ onClose, onSave, initial }) {
                   const text = e.clipboardData.getData('text').trim();
                   if (/^otpauth(?:-migration)?:/i.test(text)) { e.preventDefault(); provision(text); }
                 }}
-                onChange={(e) => { setSecret(e.target.value); setErr(''); }} />
+                onChange={(e) => {
+                  const value = e.target.value;
+                  setSecret(value);
+                  if (!/^otpauth(?:-migration)?:/i.test(value.trim())) setParams(initial ? {
+                    algorithm: initial.algorithm ?? 'SHA1', digits: initial.digits ?? 6, period: initial.period ?? 30,
+                  } : {});
+                  setErr('');
+                }} />
               <button type="button" onClick={() => setReveal((s) => !s)} aria-label="Toggle secret"
                 style={{ position: 'absolute', right: 5, top: 5, width: 36, height: 36, border: 'none', background: 'transparent', color: 'var(--text-3)', borderRadius: 7, display: 'grid', placeItems: 'center' }}>
                 <Icon d={reveal ? I.eyeOff : I.eye} size={18} />
@@ -424,10 +433,11 @@ function AddBackupModal({ onClose, onSave }) {
 
 Object.assign(window, { AccountRow, BackupCard, AddModal, AddBackupModal });
 
-function UnlockForm({ onUnlock, onDemo, notice }) {
+function UnlockForm({ onUnlock, onDemo, notice, creating, onDownloadUnreadable }) {
   const [busy, setBusy] = uS(false);
   const [error, setError] = uS('');
   const [recovery, setRecovery] = uS(false);
+  const [unreadable, setUnreadable] = uS(null);
   const secure = window.isSecureContext && !!window.crypto?.subtle;
   const request = uR(null);
   uE(() => () => request.current?.abort(), []);
@@ -439,18 +449,25 @@ function UnlockForm({ onUnlock, onDemo, notice }) {
     const id = fields.get('id').trim();
     const password = fields.get('password');
     const oldPassword = fields.get('oldPassword');
+    const confirmPassword = fields.get('confirmPassword');
     const reset = event.nativeEvent.submitter?.value === 'reset';
     const recoveryFile = fields.get('recoveryFile');
     if (event.currentTarget.elements.oldPassword) event.currentTarget.elements.oldPassword.value = '';
     event.currentTarget.elements.password.value = '';
+    if (event.currentTarget.elements.confirmPassword) event.currentTarget.elements.confirmPassword.value = '';
     const controller = new AbortController();
     request.current = controller;
     setBusy(true);
     setError('');
     try {
-      await onUnlock(id, password, oldPassword, reset, recoveryFile);
+      await onUnlock(id, password, oldPassword, confirmPassword, reset, recoveryFile);
     } catch (error) {
-      if (!controller.signal.aborted) { setError(error.message); if (error.recovery) setRecovery(true); }
+      if (!controller.signal.aborted) {
+        setError(error.message);
+        setUnreadable(error.unreadable ?? null);
+        if (error.unreadable !== undefined) setRecovery(false);
+        else if (error.recovery) setRecovery(true);
+      }
     } finally {
       request.current = null;
       if (!controller.signal.aborted) setBusy(false);
@@ -463,8 +480,13 @@ function UnlockForm({ onUnlock, onDemo, notice }) {
         <Logo size={30} />
         <h1 style={{ margin: 0 }}>Unlock Keyring</h1>
         <label>Username <input name="id" required autoComplete="username" /></label>
-        <label>Password <input name="password" type="password" required autoComplete="current-password" /></label>
+        <label>Password <input name="password" type="password" required autoComplete={creating ? "new-password" : "current-password"} /></label>
         {recovery && <label>Old vault password <input name="oldPassword" type="password" autoComplete="off" /></label>}
+        {recovery && <small>To change your password, enter the new password above, then enter the old password and confirm the new one.</small>}
+        {(creating || recovery) && <label>Confirm new password
+          <input name="confirmPassword" type="password" autoComplete="new-password" required={creating} />
+        </label>}
+        {unreadable !== null && <button type="button" onClick={() => onDownloadUnreadable(unreadable)}>Download unreadable vault</button>}
         {notice && <div role="status">{notice}</div>}
         {!secure && <div role="alert">Unlock requires HTTPS or localhost.</div>}
         {error && <div role="alert" style={{ color: 'var(--warn)' }}>{error}</div>}

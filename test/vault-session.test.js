@@ -21,12 +21,12 @@ function fixture(entries) {
 test('legacy migration preserves both originals on malformed backup JSON', async () => {
   const accounts = JSON.stringify(data.accounts);
   const storage = fixture({ kr_accounts: accounts, kr_backups: '[' });
-  await assert.rejects(loadVaultSession(storage, newPassword, { locks }), /corrupt/);
+  await assert.rejects(loadVaultSession(storage, newPassword, { locks, confirmPassword: newPassword }), /corrupt/);
   assert.equal(storage.getItem('kr_vault'), null);
   assert.equal(storage.getItem('kr_accounts'), accounts);
   assert.equal(storage.getItem('kr_backups'), '[');
   storage.setItem('kr_backups', JSON.stringify(data.backups));
-  const session = await loadVaultSession(storage, newPassword, { locks });
+  const session = await loadVaultSession(storage, newPassword, { locks, confirmPassword: newPassword });
   assert.deepEqual((await K.openVault(session.snapshot, session.base)).data, data);
   assert.equal(storage.getItem('kr_accounts'), null);
   assert.equal(storage.getItem('kr_backups'), null);
@@ -34,20 +34,20 @@ test('legacy migration preserves both originals on malformed backup JSON', async
 
 test('old password rotates vault and opens an export with password fallback', async () => {
   const storage = fixture({ kr_accounts: JSON.stringify(data.accounts), kr_backups: JSON.stringify(data.backups) });
-  const original = await loadVaultSession(storage, oldPassword, { locks });
+  const original = await loadVaultSession(storage, oldPassword, { locks, confirmPassword: oldPassword });
   const exported = await K.buildExport(data, original.params);
-  await assert.rejects(loadVaultSession(storage, newPassword, { locks }), { recovery: true });
+  await assert.rejects(loadVaultSession(storage, newPassword, { locks, confirmPassword: newPassword }), { recovery: true });
   assert.equal(storage.getItem('kr_vault'), original.snapshot);
-  const recovered = await loadVaultSession(storage, newPassword, { oldPassword, locks });
+  const recovered = await loadVaultSession(storage, newPassword, { oldPassword, locks, confirmPassword: newPassword });
   assert.deepEqual((await K.openVault(recovered.snapshot, recovered.base)).data, data);
   await assert.rejects(K.openVault(recovered.snapshot, original.base));
   assert.deepEqual(await K.readExport(exported, recovered.base, oldPassword), { ...data, encrypted: true });
   const backup = JSON.stringify({ format: 'keyring-local-recovery', version: 1, vault: recovered.snapshot, salt: null });
   for (const invalid of [undefined, backup.replace('keyring-local-recovery', 'other'), backup.replace('PBKDF2', 'changed')]) {
-    await assert.rejects(loadVaultSession(storage, oldPassword, { locks, reset: () => invalid }), /Select the recovery file/);
+    await assert.rejects(loadVaultSession(storage, oldPassword, { locks, confirmPassword: oldPassword, reset: () => invalid }), /Select the recovery file/);
     assert.equal(storage.getItem('kr_vault'), recovered.snapshot);
   }
-  const reset = await loadVaultSession(storage, oldPassword, { locks, reset: () => backup });
+  const reset = await loadVaultSession(storage, oldPassword, { locks, confirmPassword: oldPassword, reset: () => backup });
   assert.deepEqual(reset.data, { accounts: [], backups: [] });
   assert.deepEqual(await K.readExport(backup, reset.base, newPassword), { ...data, encrypted: true });
 });
@@ -73,7 +73,7 @@ test('oversized existing vault is readable and exportable without rewriting stor
 
 test('pending draft cannot save after lock or overwrite a newer vault', async () => {
   const storage = fixture({});
-  const session = await loadVaultSession(storage, newPassword, { locks });
+  const session = await loadVaultSession(storage, newPassword, { locks, confirmPassword: newPassword });
   await assert.rejects(saveVaultDraft(storage, session.snapshot, data, session.params, () => false, locks), /locked/);
   assert.equal(storage.getItem('kr_vault'), session.snapshot);
   const next = await saveVaultDraft(storage, session.snapshot, data, session.params, () => true, locks);
@@ -116,7 +116,7 @@ test('legacy migration leaves invalid secrets and used indexes unchanged', async
     const accounts = JSON.stringify(raw.accounts);
     const backups = JSON.stringify(raw.backups);
     const storage = fixture({ kr_accounts: accounts, kr_backups: backups });
-    await assert.rejects(loadVaultSession(storage, newPassword, { locks }), /original records were preserved/);
+    await assert.rejects(loadVaultSession(storage, newPassword, { locks, confirmPassword: newPassword }), /original records were preserved/);
     assert.equal(storage.getItem('kr_vault'), null);
     assert.equal(storage.getItem('kr_accounts'), accounts);
     assert.equal(storage.getItem('kr_backups'), backups);
@@ -136,4 +136,61 @@ test('encrypted exports above 4 MiB round-trip through bounded selective recover
   assert.equal((await loadVaultSession(storage, oldPassword, { locks })).readOnly, true);
   assert.deepEqual(await K.readExport(text, base), { ...raw, selective: true, encrypted: true });
   await assert.rejects(K.readExport(' '.repeat(K.MAX_RECOVERY_BYTES + 2049), base), /too large/);
+});
+
+test('a mistyped replacement password leaves the stored vault byte-identical', async () => {
+  const storage = fixture({});
+  await assert.rejects(loadVaultSession(storage, 'short', { confirmPassword: 'short', locks }), /10 characters/);
+  assert.equal(storage.getItem('kr_vault'), null);
+  const { snapshot } = await loadVaultSession(storage, oldPassword, { confirmPassword: oldPassword, locks });
+  await assert.rejects(loadVaultSession(storage, 'fixture-typo', { oldPassword, confirmPassword: newPassword, locks }), /do not match/);
+  assert.equal(storage.getItem('kr_vault'), snapshot);
+});
+
+test('non-crypto errors preserve the unreadable vault and never invoke reset', async () => {
+  const snapshot = '{malformed';
+  const storage = fixture({ kr_vault: snapshot });
+  const reset = () => assert.fail('Corrupt data must not reach reset');
+  await assert.rejects(loadVaultSession(storage, newPassword, { reset, confirmPassword: newPassword, locks }),
+    { message: 'Stored vault is unreadable.', unreadable: snapshot });
+  assert.equal(storage.getItem('kr_vault'), snapshot);
+});
+
+test('oversized legacy plaintext is cleaned up only after a verified replacement', async () => {
+  const accounts = JSON.stringify(Array.from({ length: 501 }, (_, i) => ({ ...account, id: String(i) })));
+  const backups = JSON.stringify(data.backups);
+  const storage = fixture({ kr_accounts: accounts, kr_backups: backups });
+  const session = await loadVaultSession(storage, oldPassword, { confirmPassword: oldPassword, locks });
+  assert.equal(session.readOnly, true);
+  assert.equal(storage.getItem('kr_accounts'), accounts);
+  storage.setItem('kr_backups', '[]');
+  const replace = () => saveVaultDraft(storage, session.snapshot, data, session.params, () => true, locks, session.legacyRecords);
+  await assert.rejects(replace(), /Legacy vault changed/);
+  assert.equal(storage.getItem('kr_vault'), null);
+  storage.setItem('kr_backups', backups);
+  const saved = await replace();
+  assert.deepEqual((await K.openVault(saved, session.base)).data, data);
+  assert.equal(storage.getItem('kr_accounts'), null);
+  assert.equal(storage.getItem('kr_backups'), null);
+});
+
+test('oversized vault rejects rotation and stays accessible under its original password', async () => {
+  const original = await K.passwordKey(oldPassword);
+  const params = await K.newVaultKey(original);
+  const snapshot = JSON.stringify(await K.sealVault({ ...data,
+    backups: [{ ...data.backups[0], codes: Array(101).fill('one') }],
+  }, params));
+  const storage = fixture({ kr_vault: snapshot });
+  await assert.rejects(loadVaultSession(storage, newPassword, { oldPassword, confirmPassword: newPassword, locks }), /Password unchanged/);
+  assert.equal(storage.getItem('kr_vault'), snapshot);
+  assert.equal((await loadVaultSession(storage, oldPassword, { locks })).readOnly, true);
+});
+
+test('encrypted legacy export offers selective recovery when a seed is invalid', async () => {
+  const base = await K.passwordKey(oldPassword);
+  const params = await K.newVaultKey(base);
+  const exported = await K.buildExport({ ...data, accounts: [
+    ...data.accounts, { ...account, id: 'broken', seed: 'X!' },
+  ] }, params);
+  assert.deepEqual(await K.readExport(exported, base), { ...data, encrypted: true, selective: true, skipped: 1 });
 });

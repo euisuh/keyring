@@ -21,9 +21,9 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
-  if (event.request.mode === 'navigate' && url.href.split(/[?#]/, 1)[0] === SHELL) {
-    event.respondWith(caches.open(CACHE).then((cache) => cache.match(SHELL)));
-  } else if (ASSETS.has(url.href)) {
-    event.respondWith(caches.open(CACHE).then((cache) => cache.match(url.href)));
+  const isShell = event.request.mode === 'navigate' && url.href.split(/[?#]/, 1)[0] === SHELL;
+  if (isShell || ASSETS.has(url.href)) {
+    event.respondWith(caches.open(CACHE).then((cache) => cache.match(isShell ? SHELL : url.href))
+      .then((cached) => cached || fetch(event.request)));
   }
 });

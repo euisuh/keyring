@@ -84,6 +84,16 @@ file is unencrypted.
 
 ## Operational notes
 
+The browser may evict local data. Safari's tracking prevention can clear
+script-writable storage, including localStorage, after seven days of Safari
+use without interaction with the site. Installed Home Screen web apps are
+exempt from that Safari rule. Keep encrypted exports outside the browser even
+when persistent storage has been granted.
+[WebKit tracking prevention](https://webkit.org/tracking-prevention/#7-day-cap-on-all-script-writeable-storage)
+
+CLI URI export emits plaintext TOTP seeds to stdout. Treat that output as
+credentials.
+
 - Use HTTPS. Web Crypto works only in secure contexts.
 - To rotate the vault password, the browser re-encrypts the vault using
   the old and new passwords. Encrypted backups

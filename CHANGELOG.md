@@ -1,6 +1,11 @@
 # Changelog
 
-## v1.0.0 — 2026-12-22
+## Unreleased
+
+- Confirm new vault passwords and show reminders to download an encrypted backup.
+- Recover valid accounts and individual recovery codes from legacy encrypted backups.
+- Read encrypted exports and migrate accounts with the offline CLI.
+- Keep hosted demo sessions separate from local vault sessions.
 
 - Unlock locally and install the app for offline use.
 - Lock with failed saves, retain encrypted drafts, and verify reset backups.

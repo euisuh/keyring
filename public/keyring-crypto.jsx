@@ -19,11 +19,16 @@ const IV_LEN = 12;
 const MAX_IMPORT_BYTES = 4 * 1024 * 1024;
 const MAX_RECOVERY_BYTES = 8 * 1024 * 1024;
 
-async function writeVault(storage, before, after, active = () => true, locks = globalThis.navigator?.locks) {
+async function writeVault(storage, before, after, active = () => true, locks = globalThis.navigator?.locks, legacyRecords) {
   const write = () => {
     if (!active()) throw new Error('Vault is locked.');
     if (storage.getItem('kr_vault') !== before) throw new Error('Vault changed in another tab.');
+    const legacy = Object.entries(legacyRecords ?? {});
+    if (legacy.some(([key, value]) => storage.getItem(key) !== value)) {
+      throw new Error('Legacy vault changed in another tab.');
+    }
     storage.setItem('kr_vault', after);
+    for (const [key] of legacy) storage.removeItem(key);
   };
   if (locks) return locks.request('keyring-vault', write);
   if (typeof window === 'undefined') return write();
@@ -169,6 +174,8 @@ async function buildExport(data, params) {
   if (vault.ct.length > MAX_RECOVERY_BYTES) throw new Error('Export exceeds the recovery limit');
   return JSON.stringify({ format: 'keyring-export', version: 2, exportedAt: new Date().toISOString(), vault }, null, 2);
 }
+const importSeedIsValid = typeof module !== 'undefined' && module.exports ? require('./keyring-totp.js').isBase32 : (...args) => isBase32(...args);
+
 // Accepts v2 encrypted exports and v1 plaintext exports ({version:1, accounts, backups}).
 function sanitizeImport(data, enforceLimits = true) {
   const clean = sanitizeVault(data, enforceLimits);
@@ -183,9 +190,8 @@ function sanitizeImport(data, enforceLimits = true) {
       throw new Error('Invalid used recovery-code indexes');
     }
   }
-  const validSeed = typeof module !== 'undefined' && module.exports ? require('./keyring-totp.js').isBase32 : isBase32;
   for (const [index, account] of data.accounts.entries()) {
-    if (!validSeed(account.seed)) throw new Error('Not a valid base32 secret.');
+    if (!importSeedIsValid(account.seed)) throw new Error('Not a valid base32 secret.');
     for (const field of ['algorithm', 'digits', 'period']) {
       if (account[field] !== undefined && account[field] !== clean.accounts[index][field]) {
         throw new Error('Unsupported TOTP parameters');
@@ -230,7 +236,14 @@ async function readExport(text, baseKey, fallbackPassword) {
       opened = await openVault(file.vault, await passwordKey(fallbackPassword), localRecovery ? file.salt : undefined, MAX_RECOVERY_BYTES);
     }
     const { data } = opened;
-    const clean = sanitizeImport(data, false);
+    // Older vaults allowed non-Base32 seeds. Keep strict validation for every
+    // other field and require explicit selection when any account is skipped.
+    if (!Array.isArray(data?.accounts)) throw new Error('Invalid vault data');
+    const accounts = data.accounts.filter((entry) => !entry || typeof entry.seed !== 'string' ||
+      importSeedIsValid(entry.seed));
+    const skipped = data.accounts.length - accounts.length;
+    const clean = sanitizeImport({ ...data, accounts }, false);
+    if (skipped) return { ...clean, encrypted: true, selective: true, skipped };
     try { return { ...sanitizeVault(clean), encrypted: true }; }
     catch (error) {
       if (!isVaultLimit(error)) throw error;

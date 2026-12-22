@@ -70,4 +70,12 @@ function parseOtpAuth(text, defaults = {}) {
   return { issuer, account, seed: seed.replace(/\s/g, ''), algorithm, digits: Number(digits), period: Number(period) };
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { isBase32, base32Decode, realTotp, parseOtpAuth };
+function buildOtpAuth({ issuer, account, seed, algorithm = 'SHA1', digits = 6, period = 30 }) {
+  if (issuer.includes(':')) throw new Error('Rename services containing a colon before exporting OTP URIs.');
+  const label = `${encodeURIComponent(issuer)}:${encodeURIComponent(account)}`;
+  const query = new URLSearchParams({ secret: seed.replace(/\s/g, '').replace(/=+$/, '').toUpperCase(),
+    issuer, algorithm, digits, period });
+  return `otpauth://totp/${label}?${query}`;
+}
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { isBase32, base32Decode, realTotp, parseOtpAuth, buildOtpAuth };

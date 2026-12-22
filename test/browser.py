@@ -2,6 +2,10 @@
 import json
 import os
 import re
+import shutil
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
@@ -30,7 +34,10 @@ class BrowserTest(unittest.TestCase):
 
             def unlock():
                 page.get_by_label("Username").fill("ci@example.invalid")
-                page.get_by_label("Password", exact=True).fill("fixture")
+                page.get_by_label("Password", exact=True).fill("fixture-password")
+                confirm = page.get_by_label("Confirm new password")
+                if confirm.count():
+                    confirm.fill("fixture-password")
                 page.get_by_role("button", name="Unlock vault").click()
                 expect(page.get_by_title("Add account")).to_be_visible()
 
@@ -73,9 +80,12 @@ class BrowserTest(unittest.TestCase):
         page.get_by_label("Password", exact=True).fill(password)
         if old_password is not None:
             page.get_by_label("Old vault password").fill(old_password)
+        confirm = page.get_by_label("Confirm new password")
+        if confirm.count():
+            confirm.fill(password)
         page.get_by_role("button", name=button, exact=True).click()
 
-    def unlock(self, page, password="fixture", old_password=None):
+    def unlock(self, page, password="fixture-password", old_password=None):
         self.submit(page, password, old_password)
         expect(page.get_by_title("Add account")).to_be_visible()
 
@@ -134,14 +144,14 @@ class BrowserTest(unittest.TestCase):
             page.reload()
             self.submit(page, "new-password")
             expect(page.get_by_label("Old vault password")).to_be_visible()
-            self.unlock(page, "new-password", old_password="fixture")
+            self.unlock(page, "new-password", old_password="fixture-password")
             expect(page.get_by_text("Example", exact=True)).to_be_visible()
             self.import_file(page, payload)
             expect(page.get_by_role("dialog", name="Encrypted import")).to_be_visible()
             page.get_by_label("Export password").fill("wrong")
             page.get_by_role("button", name="Unlock export").click()
             expect(page.get_by_role("alert")).to_contain_text("Could not open the export")
-            page.get_by_label("Export password").fill("fixture")
+            page.get_by_label("Export password").fill("fixture-password")
             page.once("dialog", lambda dialog: dialog.accept())
             page.get_by_role("button", name="Unlock export").click()
             expect(page.get_by_text("Imported 1 accounts")).to_be_visible()
@@ -198,22 +208,31 @@ class BrowserTest(unittest.TestCase):
             page.goto(self.url)
             self.unlock(page)
             payload = page.evaluate("""async () => {
-                const params = await newVaultKey(await passwordKey('fixture'));
+                const params = await newVaultKey(await passwordKey('fixture-password'));
                 const accounts = Array.from({ length: 501 }, (_, index) => ({
                     id: String(index), issuer: 'Recovery ' + index, account: 'alice',
                     seed: 'JBSWY3DPEHPK3PXP',
                 }));
-                return buildExport({ accounts, backups: [] }, params);
+                const backups = [{ id: 'backup', issuer: 'Recovery set',
+                    codes: Array.from({ length: 101 }, (_, i) => 'code-' + i), used: [100] }];
+                return buildExport({ accounts, backups }, params);
             }""")
             self.import_file(page, payload.encode())
             dialog = page.get_by_role("dialog", name="Selective recovery")
             expect(dialog).to_be_visible()
             dialog.get_by_label("Recovery 500 alice", exact=True).check()
+            dialog.get_by_text("Recovery set — select individual codes").click()
+            dialog.get_by_label("code-100 (used)", exact=True).check()
             page.once("dialog", lambda confirmation: confirmation.accept())
             dialog.get_by_role("button", name="Import selected entries").click()
             expect(dialog).to_have_count(0)
             expect(page.get_by_text("Recovery 500", exact=True)).to_be_visible()
             expect(page.get_by_text("Recovery 0", exact=True)).to_have_count(0)
+            page.wait_for_function("""async () => {
+                const opened = await openVault(localStorage.kr_vault, await passwordKey('fixture-password'));
+                return opened.data.backups[0]?.codes.join() === 'code-100' &&
+                    opened.data.backups[0]?.used.join() === '0';
+            }""")
 
     def test_offline_reload_unlocks_saved_vault(self):
         with sync_playwright() as playwright:
@@ -232,6 +251,86 @@ class BrowserTest(unittest.TestCase):
             page.reload()
             self.unlock(page)
             expect(page.get_by_title("Tap to copy")).to_have_text(re.compile(r"\d{3} \d{3}"))
+
+    def test_backup_reminder_and_persistent_storage(self):
+        with sync_playwright() as playwright:
+            page = self.open_context(playwright).new_page()
+            page.add_init_script("navigator.storage.persist = async () => true")
+            page.goto(self.url)
+            self.unlock(page)
+            reminder = page.get_by_role("button", name="Download backup")
+            expect(page.get_by_text("Persistent storage granted.", exact=False)).to_be_visible()
+            with page.expect_download():
+                reminder.click()
+            expect(reminder).to_have_count(0)
+            page.reload()
+            self.unlock(page)
+            expect(reminder).to_have_count(0)
+            page.evaluate("""() => {
+                const marker = JSON.parse(localStorage.kr_last_export);
+                marker.at = Date.now() - 8 * 24 * 60 * 60 * 1000;
+                localStorage.kr_last_export = JSON.stringify(marker);
+            }""")
+            page.reload()
+            self.unlock(page)
+            expect(reminder).to_be_visible()
+
+    def test_self_hosted_demo_exit_returns_to_real_unlock(self):
+        with sync_playwright() as playwright:
+            page = self.open_context(playwright).new_page()
+            page.goto(self.url + "?demo=1")
+            page.locator("header").get_by_role("button", name="G", exact=True).click()
+            page.get_by_role("button", name="Exit demo").click()
+            expect(page.get_by_role("heading", name="Unlock Keyring")).to_be_visible()
+            self.assertEqual(page.url, self.url)
+            self.unlock(page)
+            self.assertTrue(page.evaluate("Boolean(localStorage.kr_vault)"))
+
+    def test_worker_rebuild_replaces_cache_and_serves_new_shell(self):
+        root = Path.cwd()
+        with TemporaryDirectory() as directory, sync_playwright() as playwright:
+            build = Path(directory)
+            shutil.copytree(root / "public", build / "public")
+            shutil.copytree(root / "scripts", build / "scripts")
+            shutil.copy(root / "nginx.conf", build)
+            (build / "node_modules").symlink_to(root / "node_modules", target_is_directory=True)
+            command = ["node", "scripts/build.mjs", "--pages"]
+            subprocess.run(command, cwd=build, check=True)
+            with ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=build / "dist")) as server:
+                Thread(target=server.serve_forever, daemon=True).start()
+                try:
+                    url = f"http://127.0.0.1:{server.server_port}/keyring/"
+                    context = self.open_context(playwright)
+                    page = context.new_page()
+                    page.goto(url)
+                    expect(page.get_by_title("Add account")).to_be_visible()
+                    expect(page.get_by_role("heading", name="Unlock Keyring")).to_have_count(0)
+                    page.locator("header").get_by_role("button", name="G", exact=True).click()
+                    page.get_by_role("button", name="Restart demo").click()
+                    expect(page.get_by_title("Add account")).to_be_visible()
+                    expect(page.get_by_role("heading", name="Unlock Keyring")).to_have_count(0)
+                    page.evaluate("navigator.serviceWorker.ready.then(() => true)")
+                    page.reload()
+                    page.wait_for_function("navigator.serviceWorker.controller !== null")
+                    old_cache, = page.evaluate("caches.keys()")
+                    shell = build / "public/keyring/index.html"
+                    shell.write_text(shell.read_text().replace("</head>", '<meta name="rebuild" content="second" /></head>'))
+                    subprocess.run(command, cwd=build, check=True)
+                    page.evaluate("""async () => {
+                        const worker = await navigator.serviceWorker.ready;
+                        await worker.update();
+                    }""")
+                    page.wait_for_function("navigator.serviceWorker.getRegistration().then((worker) => !!worker.waiting)")
+                    for current in context.pages:
+                        current.close()
+                    page = context.new_page()
+                    page.goto(url)
+                    page.wait_for_function("(old) => caches.keys().then((keys) => keys.length === 1 && keys[0] !== old)", arg=old_cache)
+                    context.set_offline(True)
+                    page.reload()
+                    expect(page.locator('meta[name="rebuild"]')).to_have_attribute("content", "second")
+                finally:
+                    server.shutdown()
 
 
 if __name__ == "__main__":
