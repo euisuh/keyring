@@ -13,11 +13,17 @@ def auth():
         return jsonify({'error': 'Server misconfigured'}), 500
 
     stored_id, stored_pw = parts
-    data = request.get_json(silent=True) or {}
-    # compare_digest only accepts ASCII str; compare UTF-8 bytes so non-ASCII
-    # input is a 401, not a TypeError/500.
-    id_match = hmac.compare_digest(str(data.get('id', '')).encode(), stored_id.encode())
-    pw_match = hmac.compare_digest(str(data.get('password', '')).encode(), stored_pw.encode())
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not all(isinstance(data.get(key), str) for key in ('id', 'password')):
+        return jsonify({'error': 'Invalid request'}), 400
+    # compare_digest only accepts ASCII strings. Compare UTF-8 bytes.
+    try:
+        supplied_id = data['id'].encode()
+        supplied_pw = data['password'].encode()
+    except UnicodeEncodeError:
+        return jsonify({'error': 'Invalid request'}), 400
+    id_match = hmac.compare_digest(supplied_id, stored_id.encode())
+    pw_match = hmac.compare_digest(supplied_pw, stored_pw.encode())
     if id_match and pw_match:
         return jsonify({'ok': True}), 200
     return jsonify({'error': 'Invalid credentials'}), 401

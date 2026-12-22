@@ -2,57 +2,21 @@
 
 ## Overview
 
-Keyring is a two-component system: a static frontend and a single-endpoint auth backend. The vault itself is entirely client-side — the backend only verifies login credentials.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│ Browser                                                         │
-│                                                                 │
-│  /credential?service=otp        /keyring/                      │
-│  ┌──────────────────────────┐   ┌──────────────────────────┐   │
-│  │ credential-app.jsx       │   │ keyring-app.jsx           │   │
-│  │                          │   │  + keyring-lib.jsx        │   │
-│  │  Login form              │   │  + keyring-screens.jsx    │   │
-│  │  POST /keyring/api/auth  │   │                           │   │
-│  │  200 OK → sessionStorage ├──▶│  Vault: AES-GCM encrypted │   │
-│  │          handoff         │   │  in localStorage          │   │
-│  │                          │   │  TOTP: crypto.subtle      │   │
-│  └──────────────────────────┘   └──────────────────────────┘   │
-└───────────────────────┬─────────────────────────────────────────┘
-                        │ POST /keyring/api/auth
-┌───────────────────────▼─────────────────────────────────────────┐
-│ nginx                                                           │
-│                                                                 │
-│  /credential  ──▶ credential/index.html                        │
-│  /keyring/    ──▶ keyring/index.html                           │
-│  /            ──▶ 302 /credential?service=otp                  │
-│  /*.js        ──▶ static file (no-cache, revalidate)           │
-│  /keyring/api/──▶ proxy keyring-auth:8080                      │
-└───────────────────────┬─────────────────────────────────────────┘
-                        │
-┌───────────────────────▼─────────────────────────────────────────┐
-│ keyring-auth (Flask)                                            │
-│                                                                 │
-│  POST /keyring/api/auth                                         │
-│    reads KEYRING_CREDENTIAL env var                             │
-│    compares { id, password } → 200 | 401                       │
-│                                                                 │
-│  GET  /keyring/api/health  →  200                               │
-└─────────────────────────────────────────────────────────────────┘
-```
+nginx serves the React frontend at `/keyring/` and proxies
+`/keyring/api/` to Flask. The browser stores and opens the vault locally.
 
 ## Auth flow
 
-1. User navigates to any URL → nginx redirects root to `/credential?service=otp`
-2. `credential-app.jsx` renders a login form for the OTP service
-3. On submit: `POST /keyring/api/auth` with `{ id, password }`
-4. nginx proxies to `keyring-auth:8080`
-5. Flask compares against `KEYRING_CREDENTIAL` env var. Returns `200` or `401` (nginx returns `429` past 10 requests/min, burst 5)
-6. On `200`: credential-app writes `{ email, pw }` to `sessionStorage['kr_pending_auth']` then navigates to `/keyring/`
-7. `keyring-app.jsx` reads `kr_pending_auth` from sessionStorage on mount, removes it immediately, and calls `handleLogin(email, pw)`
-8. `handleLogin` derives an AES-GCM key from the password via PBKDF2, decrypts the vault from `localStorage['kr_vault']`, and loads accounts into React state
+1. The unlock form posts the username and password to `/keyring/api/auth`.
+2. Flask compares the supplied fields with the configured credential. nginx
+   rate-limits the endpoint.
+3. After a successful response, the app derives a key and opens the local vault
+   in the same page. If the configured credential has changed, an existing
+   vault may fail to decrypt. The form displays that failure.
+4. Signing out or navigating away clears the decrypted state and both key
+   references. A browser history restore reloads the unlock screen.
 
-The raw password is in `sessionStorage` only between the two pages and is not kept after login. The derived `CryptoKey` and a non-extractable PBKDF2 base key (used to open encrypted imports with a different salt) live in `useRef`s for the session lifetime and are cleared on sign-out.
+The legacy `/credential` URL redirects to `/keyring/`.
 
 ## Vault crypto
 
@@ -61,27 +25,41 @@ The raw password is in `sessionStorage` only between the two pages and is not ke
 | Key derivation | PBKDF2-HMAC-SHA-256, 600 000 iterations, 16-byte random salt stored in the envelope |
 | Encryption | AES-GCM-256, 12-byte random IV per save, AAD `keyring/v2/PBKDF2-SHA256/<iter>/<salt>` |
 | Storage | JSON `{"v":2,"kdf","iter","salt","iv","ct"}` in `localStorage['kr_vault']` |
-| On wrong password | `openVault` throws → login fails with "Wrong password" |
+| On decryption failure | The unlock form reports that the saved vault could not be opened |
 
 New users get an empty vault on first login. Existing users get their decrypted vault. Older formats are migrated on login: pre-v2 encrypted vaults (`btoa(iv + ct)`, 210 000 iterations, salt in `kr_salt`) are re-encrypted as v2 with a new salt, and legacy plaintext `kr_accounts` are encrypted and removed. Crypto code is in `keyring-crypto.jsx`; details in `SECURITY.md`.
 
+## Saving and import
+
+Current-format vaults open without a write. A save or legacy migration takes a
+same-origin Web Lock and compares the stored envelope with the tab's previous
+snapshot. Stale writes are refused. A failed save retains its draft for retry
+or export. The success message follows the storage write.
+
+Imports support the legacy plaintext format and the encrypted v2 export. The
+browser checks the file size before reading and validates the export, record
+counts, field lengths, and IDs before displaying imported records.
+
 ## TOTP engine
 
-- For **base32 secrets** (real accounts): RFC 6238 via `crypto.subtle.importKey` + `HMAC-SHA-1`. Counter = `Math.floor(unix_time / period)`.
-- For **demo seeds** (non-base32 strings): deterministic FNV-1a hash — produces stable fake codes for demo mode without needing real secrets.
-- Period is per-account (30s or 60s). The `useClock` hook ticks every 250 ms so countdowns stay smooth regardless of tab focus state.
+`keyring-totp.js` parses standard TOTP provisioning URIs and computes RFC 6238
+codes with Web Crypto. The counter is `floor(unixTime / period)`. Defaults are
+SHA-1, six digits, and 30 seconds. Real accounts disable copying until a code
+for the current counter is ready. Demo mode can show deterministic sample codes.
 
 ## Data model
 
 ```typescript
 // TOTP account stored in vault
 interface Account {
-  id: string;       // 'a' + Date.now()
+  id: string;       // unique within the vault
   issuer: string;   // "GitHub"
   account: string;  // "you@email.com"
   seed: string;     // base32 secret or demo seed string
   tone: string;     // color preset: 'slate' | 'blue' | 'violet' | 'amber' | 'rose' | 'teal' | 'green' | 'red'
   fav: boolean;     // pinned to top of list
+  algorithm?: 'SHA1' | 'SHA256' | 'SHA512';
+  digits?: 6 | 8;
   period?: number;  // TOTP window in seconds (default 30)
 }
 
@@ -106,10 +84,11 @@ interface Vault {
 | File | Responsibility |
 |------|----------------|
 | `keyring-crypto.jsx` | Vault envelope (PBKDF2 + AES-GCM), legacy decrypt, import/export, vault shape validation |
-| `keyring-lib.jsx` | TOTP engine, shared icons, `Tile`, `Countdown`, `Toast`, `useClock`, demo seed data |
-| `keyring-app.jsx` | Root vault app — auth state machine, vault load/save on state change, account/backup CRUD, drag reorder, export/import |
+| `keyring-totp.js` | Base32, provisioning, and RFC 6238 |
+| `keyring-lib.jsx` | shared icons, `Tile`, `Countdown`, `Toast`, `useClock`, demo seed data |
+| `keyring-app.jsx` | Root vault app — auth state machine, explicit vault persistence, account/backup CRUD, drag reorder, export/import |
 | `keyring-screens.jsx` | `AccountRow` (live code display + tap-to-copy), `BackupCard`, `AddModal`, `AddBackupModal` |
-| `credential-app.jsx` | Auth gate — login form, guest/demo mode, `POST /keyring/api/auth`, sessionStorage handoff |
+| `credential-app.jsx` | Redirects legacy credential URLs |
 | `tweaks-panel.jsx` | Floating tweaks panel — `useTweaks` hook, `TweakRadio`, `TweakColor`, drag to reposition |
 | `auth/app.py` | Flask: credential verification at `POST /keyring/api/auth`, health check at `GET /keyring/api/health` |
 | `nginx.conf` | Route `/credential` + `/keyring/`, proxy `/keyring/api/` to auth container, cache static assets |

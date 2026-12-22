@@ -41,3 +41,16 @@ jobs:
           node-version: "22"
       - run: npm ci
       - run: npm run build
+
+  containers:
+    runs-on: ubuntu-latest
+    env:
+      KEYRING_CREDENTIAL: ci@example.invalid:fixture
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose config --quiet
+      - run: docker compose -f docker-compose.yml -f docker-compose.npm.yml config --quiet
+      - run: docker compose build
+      - run: docker run --rm --add-host keyring-auth:127.0.0.1 ghcr.io/euisuh/keyring:latest nginx -t
+      - run: docker compose up -d --wait
+      - run: curl --fail --silent --show-error http://localhost:8088/keyring/api/health

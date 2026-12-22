@@ -14,8 +14,8 @@ reproduce, and the impact you expect.
 | Data | Location | Form |
 |------|----------|------|
 | TOTP secrets, backup codes | `localStorage['kr_vault']` | AES-GCM-256 envelope (below) |
-| Vault password, in transit from the login page to the vault page | `sessionStorage['kr_pending_auth']` | Plaintext JSON; removed by the vault page when it loads |
-| Derived vault key and PBKDF2 base key | JS memory (`useRef`) | Non-extractable `CryptoKey`s; dropped on sign-out or tab close |
+| Vault password during unlock | Form and request memory | Sent to the same-origin auth endpoint and used locally for key derivation |
+| Derived vault key and PBKDF2 base key | JS memory (`useRef`) | Non-extractable `CryptoKey`s; dropped on sign-out or page navigation |
 | Login credential | Server env `KEYRING_CREDENTIAL` | Plaintext `identifier:password` |
 | Export file | Wherever you save it | AES-GCM-256 envelope under the vault password |
 | Theme and layout settings | `localStorage['ej_theme']`, `['kr_tweaks']` | Plaintext, not sensitive |
@@ -42,7 +42,7 @@ Code: `public/keyring-crypto.jsx`. Tests: `test/vault-crypto.test.js`.
 **Legacy vaults.** Vaults written before v2 are `base64(iv || ciphertext)`, with
 no associated data, 210 000 iterations, and the salt in `localStorage['kr_salt']`.
 The app still reads them. On the next successful login it re-encrypts the
-vault as v2 with a new salt and removes `kr_salt`. Plaintext v1 export files
+vault as v2 with a new salt. The legacy salt remains available for older vault copies. Plaintext v1 export files
 (`{"version":1,"accounts":[…]}`) can still be imported. The app warns that the
 file is unencrypted.
 
@@ -74,9 +74,6 @@ file is unencrypted.
   get a copy of the browser's `localStorage` can decrypt the vault.
 - **Sharing an origin with other apps.** `localStorage` and `sessionStorage`
   are scoped per origin. Serve Keyring from its own origin, not next to other apps.
-- **The login handoff.** The password sits in plaintext in `sessionStorage`
-  between the login page and the vault page. If the vault page never loads
-  (for example, a script fails to load), it stays there until the tab is closed.
 - **Clipboard.** Copied TOTP and backup codes stay on the clipboard. The app
   does not clear them.
 - **Brute force per client behind a reverse proxy.** nginx sees the proxy's

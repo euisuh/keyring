@@ -3,29 +3,38 @@ const { useState: uS, useEffect: uE, useRef: uR, useMemo: uM } = React;
 
 /* ═══════════════════════════ ACCOUNT ROW ═══════════════════════════ */
 function AccountRow({ acc, compact, onCopy, onFav, onEdit, onDelete,
-  dragHandlers, dragging, dropTarget, stepFor, leftFor }) {
+  dragHandlers, dragging, dropTarget, stepFor, leftFor, onCopyError }) {
   const period = acc.period || 30;
   const step = stepFor(period);
   const left = leftFor(period);
 
-  // Real TOTP for base32 secrets; deterministic hash for demo seeds
-  const [code, setCode] = uS(fmtCode(hashCode(acc.seed, step)));
+  const { seed, algorithm, digits } = acc;
+  const valid = uM(() => isBase32(seed), [seed]);
+  const demoCode = KR_DEMO && !valid ? hashCode(seed, step) : null;
+  const [result, setResult] = uS(null);
   uE(() => {
-    if (isBase32(acc.seed)) {
-      realTotp(acc.seed, step).then((c) => setCode(fmtCode(c))).catch(() => setCode(fmtCode(hashCode(acc.seed, step))));
-    } else {
-      setCode(fmtCode(hashCode(acc.seed, step)));
-    }
-  }, [acc.seed, step]);
+    if (!valid) return;
+    let current = true;
+    const complete = (code) => {
+      if (current) setResult({ seed, period, step, algorithm, digits, code });
+    };
+    realTotp(seed, step, { algorithm, digits }).then(complete, () => complete(null));
+    return () => { current = false; };
+  }, [seed, period, step, algorithm, digits, valid]);
 
+  const current = result && result.seed === seed && result.period === period && result.step === step &&
+    result.algorithm === algorithm && result.digits === digits ? result : null;
+  const code = demoCode ?? current?.code;
+  const label = code ? fmtCode(code) : !valid ? 'Invalid secret' : current ? 'Code unavailable' : '••••••';
   const warn = left <= 5;
   const [flash, setFlash] = uS(false);
 
-  const tap = () => {
-    const raw = code.replace(/\s/g, '');
-    navigator.clipboard?.writeText(raw).catch(() => {});
+  const tap = async () => {
+    if (!code || stepFor(period) !== step) return;
+    try { await navigator.clipboard.writeText(code); }
+    catch { onCopyError(); return; }
     setFlash(true); setTimeout(() => setFlash(false), 320);
-    onCopy(acc.issuer, raw);
+    onCopy(acc.issuer, code);
   };
 
   return (
@@ -57,7 +66,7 @@ function AccountRow({ acc, compact, onCopy, onFav, onEdit, onDelete,
       </div>
 
       {/* code (tap to copy) */}
-      <button onClick={tap} title="Tap to copy" style={{
+      <button onClick={tap} disabled={!code} title={code ? "Tap to copy" : label} style={{
         display: 'flex', flexDirection: 'column', alignItems: 'stretch', gap: compact ? 4 : 5,
         border: 'none', flex: '0 0 auto',
         background: flash ? 'var(--accent-soft)' : 'var(--code-bg)',
@@ -66,7 +75,7 @@ function AccountRow({ acc, compact, onCopy, onFav, onEdit, onDelete,
         <span className="mono" style={{
           fontSize: compact ? 14.5 : 19, fontWeight: 600, letterSpacing: '.08em', whiteSpace: 'nowrap',
           color: warn ? 'var(--warn)' : 'var(--text)', transition: 'color .3s',
-        }}>{code}</span>
+        }}>{label}</span>
         <Countdown left={left} period={period} style="bar" full />
       </button>
 
@@ -123,7 +132,9 @@ function RowMenu({ acc, compact, onFav, onCopy, onEdit, onDelete }) {
 }
 
 /* ═══════════════════════════ BACKUP CARD ═══════════════════════════ */
-function BackupCard({ b, onCopy, onToggleUsed }) {
+function BackupCard({ b, onCopy, onToggleUsed, onCopyError }) {
+  const latest = uR(onToggleUsed);
+  latest.current = onToggleUsed;
   const [open, setOpen] = uS(true);
   const used = b.used || [];
   const remaining = b.codes.length - used.length;
@@ -145,7 +156,14 @@ function BackupCard({ b, onCopy, onToggleUsed }) {
           {b.codes.map((c, i) => {
             const used = (b.used || []).includes(i);
             return (
-              <button key={i} onClick={() => { if (used) { onToggleUsed(b.id, i); return; } navigator.clipboard?.writeText(c).catch(() => {}); onCopy(b.issuer, c); onToggleUsed(b.id, i); }}
+              <button key={i} onClick={async () => {
+                if (!used) {
+                  try { await navigator.clipboard.writeText(c); }
+                  catch { onCopyError(); return; }
+                  onCopy(b.issuer, c);
+                }
+                latest.current(b.id, i, !used);
+              }}
                 title={used ? 'Mark unused' : 'Copy & mark used'}
                 className="mono" style={{
                   display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
@@ -173,17 +191,88 @@ function AddModal({ onClose, onSave, initial }) {
   const [secret, setSecret] = uS(initial?.seed || '');
   const [reveal, setReveal] = uS(!editing);
   const [err, setErr] = uS('');
+  const [params, setParams] = uS({});
+  const [camera, setCamera] = uS(false);
+  const video = uR(null);
+  const active = uR(true);
+  uE(() => () => { active.current = false; }, []);
+
+  const provision = (text) => {
+    try {
+      const { issuer, account, seed, ...settings } = parseOtpAuth(text);
+      setIssuer(issuer);
+      setAccount(account);
+      setSecret(seed);
+      setParams(settings);
+      setErr('');
+    } catch (error) { setErr(error.message); }
+  };
+
+  const readQr = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) { setErr('QR image must be under 10 MiB.'); return; }
+    let bitmap;
+    try {
+      bitmap = await createImageBitmap(file);
+      const scale = Math.min(1, 2000 / Math.max(bitmap.width, bitmap.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const context = canvas.getContext('2d');
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+      const qr = jsQR(pixels.data, pixels.width, pixels.height);
+      if (active.current) {
+        if (qr) provision(qr.data);
+        else setErr('No QR code found.');
+      }
+    } catch { if (active.current) setErr('Could not read this QR image.'); }
+    finally { bitmap?.close(); }
+  };
+
+  uE(() => {
+    if (!camera) return;
+    let stopped = false;
+    let stream, timer;
+    const preview = video.current;
+    const scan = async () => {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+        if (stopped) { stream.getTracks().forEach((track) => track.stop()); return; }
+        preview.srcObject = stream;
+        await preview.play();
+        const detector = new BarcodeDetector({ formats: ['qr_code'] });
+        const tick = async () => {
+          try {
+            const [qr] = await detector.detect(preview);
+            if (stopped) return;
+            if (qr) { provision(qr.rawValue); setCamera(false); }
+            else timer = setTimeout(tick, 250);
+          } catch { if (!stopped) { setErr('Could not scan the QR code.'); setCamera(false); } }
+        };
+        if (!stopped) await tick();
+      } catch { if (!stopped) { setErr('Could not open the camera.'); setCamera(false); } }
+    };
+    void scan();
+    return () => { stopped = true; clearTimeout(timer); stream?.getTracks().forEach((track) => track.stop()); };
+  }, [camera]);
 
   const save = () => {
+    if (/^otpauth(?:-migration)?:/i.test(secret.trim())) { provision(secret); return; }
     if (!issuer.trim()) { setErr('Service name is required.'); return; }
-    if (secret.replace(/\s/g, '').length < 6) { setErr('Enter a valid secret key (the long code from the QR setup).'); return; }
+    if (KR_DEMO ? secret.replace(/\s/g, '').length < 6 : !isBase32(secret)) {
+      setErr('Not a valid base32 secret.'); return;
+    }
     onSave({
-      id: initial?.id || 'a' + Date.now(),
+      id: initial?.id || crypto.randomUUID(),
       issuer: issuer.trim(),
       account: account.trim() || '—',
       seed: secret.replace(/\s/g, ''),
       tone: initial?.tone || autoTone((initial?.issuer || issuer).trim()),
       fav: initial?.fav || false,
+      ...params,
     });
   };
   const field = {
@@ -221,11 +310,16 @@ function AddModal({ onClose, onSave, initial }) {
             <input style={field} value={account} placeholder="you@email.com" onFocus={focus} onBlur={blur}
               onChange={(e) => setAccount(e.target.value)} />
           </Field>
-          <Field label="Secret key" hint="from the QR setup screen">
+          <Field label="Secret key" hint="Base32 or paste an otpauth URI">
             <div style={{ position: 'relative' }}>
               <input style={{ ...field, paddingRight: 44, fontFamily: 'var(--font-mono)', letterSpacing: '.05em',
                 WebkitTextSecurity: reveal ? 'none' : 'disc' }} value={secret} type="text"
                 placeholder="JBSW Y3DP EHPK 3PXP" onFocus={focus} onBlur={blur}
+                maxLength={4096} autoComplete="off" spellCheck={false}
+                onPaste={(e) => {
+                  const text = e.clipboardData.getData('text').trim();
+                  if (/^otpauth(?:-migration)?:/i.test(text)) { e.preventDefault(); provision(text); }
+                }}
                 onChange={(e) => { setSecret(e.target.value); setErr(''); }} />
               <button type="button" onClick={() => setReveal((s) => !s)} aria-label="Toggle secret"
                 style={{ position: 'absolute', right: 5, top: 5, width: 36, height: 36, border: 'none', background: 'transparent', color: 'var(--text-3)', borderRadius: 7, display: 'grid', placeItems: 'center' }}>
@@ -234,6 +328,12 @@ function AddModal({ onClose, onSave, initial }) {
             </div>
           </Field>
 
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            <label>Import QR image <input type="file" accept="image/*" onChange={readQr} /></label>
+            {"BarcodeDetector" in window && <button type="button" onClick={() => setCamera(!camera)}>{camera ? 'Close camera' : 'Scan QR with camera'}</button>}
+          </div>
+          {camera && <video ref={video} muted playsInline style={{ width: '100%', maxHeight: '22vh' }} />}
+          {Object.keys(params).length > 0 && <span>{params.algorithm} · {params.digits} digits · {params.period}s</span>}
           {err && <div style={{ fontSize: 13, color: 'var(--warn)', fontWeight: 600 }}>{err}</div>}
 
           <button onClick={save} style={{
@@ -268,7 +368,7 @@ function AddBackupModal({ onClose, onSave }) {
     if (!issuer.trim()) { setErr('Service name is required.'); return; }
     const codes = raw.split('\n').map((c) => c.trim()).filter(Boolean);
     if (codes.length < 1) { setErr('Enter at least one recovery code.'); return; }
-    onSave({ id: 'b' + Date.now(), issuer: issuer.trim(), tone: autoTone(issuer.trim()), codes, used: [] });
+    onSave({ id: crypto.randomUUID(), issuer: issuer.trim(), tone: autoTone(issuer.trim()), codes, used: [] });
   };
   const field = {
     width: '100%', padding: '10px 13px', fontSize: 14.5, fontFamily: 'var(--font-ui)',
@@ -318,3 +418,52 @@ function AddBackupModal({ onClose, onSave }) {
 }
 
 Object.assign(window, { AccountRow, BackupCard, AddModal, AddBackupModal });
+
+function UnlockForm({ onUnlock, onDemo }) {
+  const [busy, setBusy] = uS(false);
+  const [error, setError] = uS('');
+  const request = uR(null);
+  uE(() => () => request.current?.abort(), []);
+
+  const submit = async (event) => {
+    event.preventDefault();
+    if (request.current) return;
+    const fields = new FormData(event.currentTarget);
+    const id = fields.get('id').trim();
+    const password = fields.get('password');
+    event.currentTarget.elements.password.value = '';
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    setError('');
+    try {
+      const response = await fetch('/keyring/api/auth', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, password }), signal: controller.signal,
+      });
+      if (response.status === 401) throw new Error('Incorrect username or password.');
+      if (response.status === 429) throw new Error('Too many attempts. Try again shortly.');
+      if (!response.ok) throw new Error('Auth service unavailable.');
+      if (!controller.signal.aborted) await onUnlock(id, password);
+    } catch (error) {
+      if (!controller.signal.aborted) setError(error.message);
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  };
+
+  return (
+    <main className="app" style={{ width: 'min(420px, 100%)', height: 'auto', padding: 24 }}>
+      <form onSubmit={submit} style={{ display: 'grid', gap: 12 }}>
+        <Logo size={30} />
+        <h1 style={{ margin: 0 }}>Unlock Keyring</h1>
+        <label>Username <input name="id" required autoComplete="username" /></label>
+        <label>Password <input name="password" type="password" required autoComplete="current-password" /></label>
+        {error && <div role="alert" style={{ color: 'var(--warn)' }}>{error}</div>}
+        <button disabled={busy} style={{ padding: 8 }}>{busy ? 'Unlocking…' : 'Unlock vault'}</button>
+        <button type="button" onClick={onDemo} style={{ padding: 8 }}>Open demo vault</button>
+      </form>
+    </main>
+  );
+}

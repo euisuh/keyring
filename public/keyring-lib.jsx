@@ -1,37 +1,6 @@
 // lib.jsx — shared data, TOTP engine, icons, primitives
 const { useState, useEffect, useRef, useCallback } = React;
 
-/* ───────────────────────── TOTP engine ─────────────────────────
-   Real RFC 6238 TOTP for base32 secrets (accounts you actually use).
-   Deterministic hash fallback for demo seed strings. */
-
-const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-function isBase32(s) {
-  return /^[A-Z2-7\s]+=*$/.test(s.replace(/\s/g, '').toUpperCase()) && s.replace(/[\s=]/g, '').length >= 8;
-}
-function base32Decode(s) {
-  s = s.replace(/\s/g, '').toUpperCase().replace(/=+$/, '');
-  let bits = 0, val = 0;
-  const bytes = [];
-  for (const c of s) {
-    const i = B32.indexOf(c);
-    if (i === -1) continue;
-    val = (val << 5) | i;
-    bits += 5;
-    if (bits >= 8) { bits -= 8; bytes.push((val >> bits) & 0xff); }
-  }
-  return new Uint8Array(bytes).buffer;
-}
-async function realTotp(secret, step) {
-  const keyBytes = base32Decode(secret);
-  const counter = new ArrayBuffer(8);
-  new DataView(counter).setUint32(4, step, false);
-  const key = await crypto.subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
-  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, counter));
-  const off = mac[19] & 0xf;
-  const code = ((mac[off] & 0x7f) << 24) | (mac[off+1] << 16) | (mac[off+2] << 8) | mac[off+3];
-  return String(code % 1000000).padStart(6, '0');
-}
 function fnv1a(str) {
   let h = 2166136261 >>> 0;
   for (let i = 0; i < str.length; i++) {
@@ -49,7 +18,7 @@ function hashCode(seed, step) {
 const PERIOD = 30;
 function nowStep(period = PERIOD) { return Math.floor(Date.now() / 1000 / period); }
 function secondsLeft(period = PERIOD) { return period - (Math.floor(Date.now() / 1000) % period); }
-function fmtCode(c) { return c.slice(0, 3) + ' ' + c.slice(3); }
+function fmtCode(c) { const half = c.length / 2; return c.slice(0, half) + ' ' + c.slice(half); }
 
 /* useClock — shared tick. Returns global 30s step/left plus a stepFor(period)
    helper so per-account countdowns with different periods work correctly. */

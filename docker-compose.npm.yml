@@ -1,0 +1,11 @@
+services:
+  keyring-nginx:
+    ports: !reset []
+    networks:
+      - default
+      - npm
+
+networks:
+  npm:
+    external: true
+    name: nginx-proxy-manager_default
