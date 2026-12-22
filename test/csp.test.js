@@ -7,7 +7,7 @@ const { join } = require('node:path');
 const root = join(__dirname, '..');
 const nginx = readFileSync(join(root, 'nginx.conf'), 'utf8');
 
-const EXPECTED_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'";
+const EXPECTED_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'";
 
 test('nginx CSP header value is exactly the documented policy', () => {
   const m = nginx.match(/map "" \$keyring_csp \{\s*default "([^"]*)";\s*\}/);
@@ -35,3 +35,61 @@ test('HTML pages load only same-origin, external, non-Babel scripts', () => {
     assert.doesNotMatch(html, /babel|unpkg|\.jsx/i, page);
   }
 });
+
+test('install manifest has matching PNG icons and an Apple touch icon', () => {
+  const manifest = JSON.parse(readFileSync(join(root, 'public/manifest.json'), 'utf8'));
+  for (const size of [192, 512]) {
+    const icon = manifest.icons.find(({ sizes }) => sizes === `${size}x${size}`);
+    assert.ok(icon);
+    const png = readFileSync(join(root, 'public', icon.src));
+    assert.equal(png.readUInt32BE(16), size);
+    assert.equal(png.readUInt32BE(20), size);
+  }
+  assert.match(readFileSync(join(root, 'public/keyring/index.html'), 'utf8'),
+    /rel="apple-touch-icon" href="\/favicon\.png"/);
+});
+
+if (process.env.KEYRING_PAGES_BUILD === '1') {
+  test('Pages build embeds the shared CSP and precaches its offline shell only', async () => {
+    const { runInNewContext } = require('node:vm');
+    const html = readFileSync(join(root, 'dist/keyring/index.html'), 'utf8');
+    const policy = EXPECTED_CSP.replace(/; frame-ancestors [^;]*/, '');
+    assert.ok(html.includes(`<meta http-equiv="Content-Security-Policy" content="${policy}" />`));
+    assert.match(html, /data-demo-only/);
+    const origin = 'https://example.invalid/project';
+    const shell = `${origin}/keyring/`;
+    const events = new Map();
+    let cached;
+    const cache = {
+      addAll(requests) { cached = requests.map(({ url }) => url); },
+      match(url) { return url; },
+    };
+    runInNewContext(readFileSync(join(root, 'dist/keyring/service-worker.js'), 'utf8'), {
+      URL, Request, self: {
+        location: `${shell}service-worker.js`,
+        addEventListener: (name, callback) => events.set(name, callback),
+      },
+      caches: {
+        open: async (name) => {
+          assert.match(name, /:[a-f0-9]{64}$/);
+          return cache;
+        },
+      },
+    });
+    let install;
+    events.get('install')({ waitUntil: (promise) => { install = promise; } });
+    await install;
+    assert.ok(cached.includes(shell));
+    for (const [, path] of html.matchAll(/(?:src|href)="(\.\.\/[^"]+)"/g)) {
+      assert.ok(cached.includes(new URL(path, shell).href), path);
+    }
+    let response;
+    const fetch = (method, url, mode) =>
+      events.get('fetch')({ request: { method, url, mode }, respondWith: (promise) => { response = promise; } });
+    fetch('POST', `${shell}api/auth`);
+    fetch('GET', `${shell}api/health`);
+    assert.equal(response, undefined);
+    fetch('GET', `${shell}?demo=1`, 'navigate');
+    assert.equal(await response, shell);
+  });
+}

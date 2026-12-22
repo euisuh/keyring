@@ -4,15 +4,13 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Keyring — OTP · Euisuh</title>
+<link rel="apple-touch-icon" href="/favicon.png" />
 <link rel="manifest" href="/manifest.json" />
 <meta name="theme-color" content="#7dd3fc" />
 <meta name="mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-title" content="Keyring" />
 <script src="/theme.js"></script>
-<link rel="preconnect" href="https://fonts.googleapis.com" />
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
 <style>
   :root{
     --accent: #7dd3fc;
@@ -22,8 +20,8 @@
     --row-pad: 14px;
     --list-gap: 8px;
     --radius: 8px;
-    --font-ui: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
-    --font-mono: "JetBrains Mono", ui-monospace, monospace;
+    --font-ui: ui-sans-serif, system-ui, sans-serif;
+    --font-mono: ui-monospace, monospace;
   }
   html[data-theme="light"]{
     --bg: #f3f6f9;
@@ -146,9 +144,12 @@
 
   <script src="/vendor/react.production.min.js"></script>
   <script src="/vendor/react-dom.production.min.js"></script>
+  <script src="/vendor/jsQR.js"></script>
 
   <script src="/tweaks-panel.js"></script>
   <script src="/keyring-crypto.js"></script>
+  <script src="/keyring-totp.js"></script>
+  <script src="/keyring-session.js"></script>
   <script src="/keyring-lib.js"></script>
   <script src="/keyring-screens.js"></script>
   <script src="/keyring-app.js"></script>

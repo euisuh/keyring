@@ -1,0 +1,33 @@
+# Changelog
+
+## Unreleased
+
+- Confirm new vault passwords and show reminders to download an encrypted backup.
+- Recover valid accounts and individual recovery codes from legacy encrypted backups.
+- Read encrypted exports and migrate accounts with the offline CLI.
+- Keep hosted demo sessions separate from local vault sessions.
+
+- Unlock locally and install the app for offline use.
+- Lock with failed saves, retain encrypted drafts, and verify reset backups.
+- Recover selected entries from oversized encrypted vaults and preserve OTP
+  parameters when editing secrets.
+
+- Introduce the v2 vault envelope, authenticated metadata, and encrypted
+  exports (#6).
+- Precompile JSX, vendor React, and tighten the script CSP (#8).
+- Recover vaults after credential changes and open older exports with their
+  original password. Preserve corrupt legacy storage and allow encrypted
+  export from oversized vaults.
+- Auto-lock idle or hidden vaults and confirm account removal.
+- Import plaintext Aegis TOTP exports and save provisioning URIs in one step.
+- Test browser and auth-proxy flows and gate image promotion on CI.
+- Build a static demo for GitHub Pages.
+
+## Earlier changes
+
+- Unlock the vault in place and reauthenticate after browser history restoration.
+- Import TOTP provisioning URIs and QR images, with camera scanning on supported browsers.
+- Preserve custom OTP periods, algorithms, and digit counts across edits and exports.
+- Reject stale vault writes and show recovery options when saving fails.
+- Validate vault imports and bound their size.
+- Deploy with standalone Docker Compose or the nginx-proxy-manager override.

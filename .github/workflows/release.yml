@@ -1,0 +1,78 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+concurrency:
+  group: keyring-release
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Extract notes for this tag
+        run: |
+          awk -v tag="$GITHUB_REF_NAME" '
+            /^## / {
+              if (found) exit
+              found = ($2 == tag || "v" $2 == tag)
+              next
+            }
+            found
+            END { if (!found) exit 1 }
+          ' CHANGELOG.md > release-notes.md || { echo "No changelog section for $GITHUB_REF_NAME"; exit 1; }
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Build and verify both staged images
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          stage="build-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          for service in keyring keyring-auth; do
+            context=.
+            if [ "$service" = keyring-auth ]; then context=./auth; fi
+            image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$service"
+            docker buildx build --platform linux/amd64,linux/arm64 \
+              --provenance=true --sbom=true --push --tag "$image:$stage" \
+              --metadata-file "$service.json" \
+              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$context"
+            digest=$(jq -er '."containerimage.digest"' "$service.json")
+            docker buildx imagetools inspect "$image@$digest"
+          done
+          KEYRING_VERSION="$stage" KEYRING_CREDENTIAL_HASH=ci@example.invalid:00000000000000000000000000000000:c2c208b4612080b8fed218eb580a8d0786dca66cb98ab842490d553db51055c0 \
+            docker compose up --no-build --pull always -d --wait
+          bash scripts/smoke.sh
+      - name: Promote verified image digests
+        run: |
+          for tag in "$GITHUB_REF_NAME" latest; do
+            if [ "$tag" = latest ] && [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then break; fi
+            for service in keyring keyring-auth; do
+              image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$service"
+              digest=$(jq -er '."containerimage.digest"' "$service.json")
+              docker buildx imagetools create --tag "$image:$tag" "$image@$digest"
+            done
+          done
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            options=()
+            if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then options+=(--prerelease); fi
+            gh release create "$GITHUB_REF_NAME" --verify-tag --notes-file release-notes.md "${options[@]}"
+          fi

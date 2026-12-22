@@ -3,6 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { runInNewContext } = require('node:vm');
+const { loadVaultSession } = require('../public/keyring-session.js');
 const K = require('../public/keyring-crypto.jsx');
 
 const PW = 'correct-horse';
@@ -46,18 +47,8 @@ test('migration keeps legacy salt for stale-tab writes', async () => {
     setItem: (key, value) => storage.set(key, value),
     removeItem: (key) => storage.delete(key),
   };
-  const source = readFileSync(require.resolve('../public/keyring-app.jsx'), 'utf8');
-  const start = source.indexOf('const handleLogin = async');
-  const end = source.indexOf('const handleGuestLogin', start);
-  assert.ok(start >= 0 && end > start);
-  // Execute the app's login handler without JSX or a browser.
-  const login = runInNewContext(`${source.slice(start, end)}; handleLogin;`, {
-    ...K, localStorage,
-    vaultParams: { current: null }, baseKey: { current: null }, vaultLoaded: { current: false },
-    setAccounts() {}, setBackups() {}, setUser() {},
-  });
   const stale = await K.openVault(LEGACY_VAULT, base, LEGACY_SALT);
-  await login('alice@example.com', PW);
+  await loadVaultSession(localStorage, PW);
   assert.equal(JSON.parse(localStorage.getItem('kr_vault')).v, 2);
 
   const updated = { ...VAULT, accounts: [...VAULT.accounts, { ...VAULT.accounts[0], id: 'a2', issuer: 'New' }] };
@@ -68,7 +59,7 @@ test('migration keeps legacy salt for stale-tab writes', async () => {
   localStorage.setItem('kr_vault', K.b64enc(new Uint8Array([...iv, ...ct])));
   const reopened = await K.openVault(localStorage.getItem('kr_vault'), base, localStorage.getItem('kr_salt'));
   assert.deepEqual(reopened.data, updated);
-  await login('alice@example.com', PW);
+  await loadVaultSession(localStorage, PW);
   assert.deepEqual((await K.openVault(localStorage.getItem('kr_vault'), base)).data, updated);
   assert.equal(localStorage.getItem('kr_salt'), LEGACY_SALT);
 });
@@ -151,4 +142,64 @@ test('imports default tones outside the allowlist', async () => {
   const expected = tones.map((tone, i) => i < 6 ? 'slate' : tone);
   assert.deepEqual(out.accounts.map((a) => a.tone), expected);
   assert.deepEqual(out.backups.map((b) => b.tone), expected);
+});
+
+test('rejects duplicate IDs, unsupported formats and oversized imports', async () => {
+  const invalid = [
+    { version: 3, ...VAULT },
+    { version: 2, vault: env },
+    { version: 2, format: 'keyring-export', vault: JSON.stringify(env) },
+    { accounts: [VAULT.accounts[0], VAULT.accounts[0]] },
+    { accounts: [{ ...VAULT.accounts[0], seed: 'A'.repeat(1025) }] },
+    { accounts: Array(501).fill(null) },
+    { accounts: [], backups: [{ codes: Array(101).fill('sample') }] },
+  ];
+  for (const file of invalid) await assert.rejects(K.readExport(JSON.stringify(file), base));
+  await assert.rejects(K.readExport(' '.repeat(K.MAX_IMPORT_BYTES + 1), base), /too large/);
+  await assert.rejects(K.openVault({ ...env, ct: 'A'.repeat(K.MAX_IMPORT_BYTES + 1) }, base), /Malformed/);
+});
+
+test('renaming a provisioned account retains its OTP settings through export and import', async () => {
+  const original = { ...VAULT.accounts[0], period: 60, digits: 8, algorithm: 'SHA512' };
+  const source = readFileSync(require.resolve('../public/keyring-app.jsx'), 'utf8');
+  const save = source.match(/const saveAcc = \(acc\) => \{[\s\S]*?\n  \};/)[0];
+  let edited;
+  const saveAcc = runInNewContext(`${save}; saveAcc;`, {
+    accounts: [original], updateAccounts(accounts) { [edited] = accounts; return true; }, setEditing() {},
+  });
+  saveAcc({ id: original.id, issuer: 'Renamed' });
+  const restored = await K.readExport(await K.buildExport({ accounts: [edited], backups: [] }, params), base);
+  assert.deepEqual(restored.accounts[0], { ...original, issuer: 'Renamed' });
+});
+
+test('concurrent writers cannot replace a newer snapshot and failed writes can retry', async () => {
+  let value = 'original';
+  let queue = Promise.resolve();
+  const locks = {
+    request(name, callback) {
+      assert.equal(name, 'keyring-vault');
+      const job = queue.then(callback);
+      queue = job.catch(() => {});
+      return job;
+    },
+  };
+  let quota = false;
+  const storage = {
+    getItem: () => value,
+    setItem: (key, next) => {
+      if (quota) throw new Error('Quota exceeded');
+      value = next;
+    },
+  };
+  const write = (before, after, active) => K.writeVault(storage, before, after, active, locks);
+  const results = await Promise.allSettled([write('original', 'first'), write('original', 'stale')]);
+  assert.equal(results[0].status, 'fulfilled');
+  assert.match(results[1].reason.message, /another tab/);
+  quota = true;
+  await assert.rejects(write('first', 'retry'), /Quota/);
+  assert.equal(value, 'first');
+  quota = false;
+  await assert.rejects(write('first', 'hidden', () => false), /locked/);
+  await write('first', 'retry');
+  assert.equal(value, 'retry');
 });
