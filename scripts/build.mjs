@@ -3,13 +3,20 @@
 // Each file stays a classic script (no bundling); the files share globals the
 // same way they did under Babel standalone.
 import { build } from 'esbuild';
-import { cpSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 
 rmSync('dist', { recursive: true, force: true });
 cpSync('public', 'dist', { recursive: true, filter: (src) => !src.endsWith('.jsx') });
 
+if (process.argv.includes('--pages')) {
+  const path = 'dist/keyring/index.html';
+  const html = readFileSync(path, 'utf8').replace(/(src|href)="\/(?!\/)/g, '$1="../');
+  writeFileSync(path, html);
+  rmSync('dist/credential', { recursive: true });
+}
+
 await build({
-  entryPoints: readdirSync('public').filter((f) => f.endsWith('.jsx')).map((f) => `public/${f}`),
+  entryPoints: readdirSync('public').filter((f) => f.endsWith('.jsx') && !(process.argv.includes('--pages') && f === 'credential-app.jsx')).map((f) => `public/${f}`),
   outdir: 'dist',
   jsx: 'transform',
   target: 'es2020',

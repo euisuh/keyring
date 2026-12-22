@@ -47,6 +47,26 @@ Flask. The browser then derives the vault key, opens the encrypted local
 vault, and generates TOTP codes. Refreshing, signing out, or returning
 through browser history requires another unlock.
 
+## Vault recovery and migration
+
+- After changing the server credential, sign in with the new password and then
+  enter the **Old vault password** when prompted. Keyring re-encrypts the local
+  vault with the new password. Repeat this on each browser with a saved vault.
+- To import an older encrypted export, enter its original password when
+  prompted. If you cannot unlock a local vault, **Reset local vault** asks for
+  confirmation and downloads its encrypted recovery file before replacing it.
+  Keep that file and its original password.
+- Oversized existing vaults open read-only with encrypted export available.
+  A corrupt legacy plaintext record blocks migration and stays in browser storage.
+- Keyring auto-locks after five idle or hidden minutes by default. Change the
+  timeout in **Tweaks**. A pending write defers auto-lock until it finishes.
+  If it fails, retry the save or export the draft before locking.
+- To migrate from Aegis, choose an unencrypted JSON export and open it through
+  **Import vault**. Keyring validates the entire file before asking to replace
+  the current vault. Only TOTP entries are supported. Export your current vault
+  first and delete the plaintext Aegis file after importing.
+  [Aegis vault format](https://github.com/beemdevelopment/Aegis/blob/master/docs/vault.md)
+
 ## Deploy
 
 ### Prerequisites
@@ -63,8 +83,7 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-Open `http://localhost:8088/keyring/`. Standalone Compose publishes port 8088
-on all interfaces. For a remote deployment, serve Keyring through an HTTPS
+Open `http://localhost:8088/keyring/`. Standalone Compose binds port 8088 to loopback. For a remote deployment, serve Keyring through an HTTPS
 reverse proxy.
 
 For nginx-proxy-manager, run:
@@ -79,14 +98,21 @@ through the HTTPS hostname after deployment.
 
 ### Release images
 
-The tagged release workflow builds amd64 and arm64 images and publishes
-`ghcr.io/euisuh/keyring` and `ghcr.io/euisuh/keyring-auth`. Once both packages
-are public, pull a published version with the same Compose files:
+Build both images locally with `docker compose up -d --build`. When a tag has
+a published [GitHub release](https://github.com/euisuh/keyring/releases), use
+that tag as `KEYRING_VERSION` to pull and run the matching GHCR image pair.
+The release workflow runs CI on the tagged revision, builds both architectures,
+and verifies the staged images before promoting their tags.
 
-```bash
-KEYRING_VERSION=v1.0.0 docker compose pull
-KEYRING_VERSION=v1.0.0 docker compose up -d --no-build
-```
+### Live demo
+
+[![Live demo](https://img.shields.io/badge/Live%20demo-Keyring-0369a1)](https://euisuh.github.io/keyring/keyring/?demo=1)
+
+The demo uses sample accounts and resets on reload. The hosted link becomes
+available after the Pages workflow deploys. Select **GitHub Actions** as the
+Pages source in repository settings and run **Live demo** from `main`.
+Preview the same build locally with `npm run build -- --pages` and a static
+server.
 
 ### Environment variables
 
@@ -135,7 +161,7 @@ For auth, run the Flask service separately:
 
 ```bash
 cd auth
-pip install flask gunicorn
+pip install --require-hashes -r requirements.txt
 KEYRING_CREDENTIAL=you@email.com:pw python app.py
 ```
 
@@ -148,7 +174,7 @@ non-ASCII input, and a missing server credential:
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -r auth/requirements.txt
+.venv/bin/pip install --require-hashes -r auth/requirements.txt
 cd auth && ../.venv/bin/python -m unittest -v
 ```
 
@@ -165,7 +191,19 @@ node --test test/*.test.js
 The interoperability tests cover all Appendix B vectors across three
 algorithms, leading zeros, Base32 encoding, provisioning URIs, and a 60-second
 period. GitHub Actions also builds both images, runs `nginx -t`, and checks the
-Compose health endpoint. [RFC 6238](https://www.rfc-editor.org/rfc/rfc6238.html) · [Key URI Format](https://github.com/google/google-authenticator/wiki/Key-Uri-Format)
+Compose health, redirect, and auth responses (200, 401, 429). [RFC 6238](https://www.rfc-editor.org/rfc/rfc6238.html) · [Key URI Format](https://github.com/google/google-authenticator/wiki/Key-Uri-Format)
+
+The Playwright smoke test exercises unlock, one-click URI provisioning, reload,
+RFC-vector display and clipboard copy, import replacement, and auto-lock.
+It stubs the auth response. The Compose smoke script tests the real auth proxy.
+
+```bash
+npm ci
+npm run build
+python3 -m pip install playwright==1.60.0
+python3 -m playwright install chromium
+python3 test/browser.py
+```
 
 ## Structure
 

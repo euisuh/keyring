@@ -1,6 +1,19 @@
 # Changelog
 
-## v1.0.0
+## Unreleased
+
+- Introduce the v2 vault envelope, authenticated metadata, and encrypted
+  exports (#6).
+- Precompile JSX, vendor React, and tighten the script CSP (#8).
+- Recover vaults after credential changes and open older exports with their
+  original password. Preserve corrupt legacy storage and allow encrypted
+  export from oversized vaults.
+- Auto-lock idle or hidden vaults and confirm account removal.
+- Import plaintext Aegis TOTP exports and save provisioning URIs in one step.
+- Test browser and auth-proxy flows and gate image promotion on CI.
+- Build a static demo for GitHub Pages.
+
+## Earlier changes
 
 - Unlock the vault in place and reauthenticate after browser history restoration.
 - Import TOTP provisioning URIs and QR images, with camera scanning on supported browsers.

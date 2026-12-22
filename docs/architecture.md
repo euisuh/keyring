@@ -11,10 +11,11 @@ nginx serves the React frontend at `/keyring/` and proxies
 2. Flask compares the supplied fields with the configured credential. nginx
    rate-limits the endpoint.
 3. After a successful response, the app derives a key and opens the local vault
-   in the same page. If the configured credential has changed, an existing
-   vault may fail to decrypt. The form displays that failure.
-4. Signing out or navigating away clears the decrypted state and both key
-   references. A browser history restore reloads the unlock screen.
+   in the same page. After a failed decryption, an old vault password can
+   recover the data. A successful recovery re-seals it under the new key.
+4. Manual lock, idle lock, and navigation clear the decrypted state and key
+   references. A pending save defers automatic lock. Browser history
+   restoration reloads the unlock screen.
 
 The legacy `/credential` URL redirects to `/keyring/`.
 
@@ -25,7 +26,7 @@ The legacy `/credential` URL redirects to `/keyring/`.
 | Key derivation | PBKDF2-HMAC-SHA-256, 600 000 iterations, 16-byte random salt stored in the envelope |
 | Encryption | AES-GCM-256, 12-byte random IV per save, AAD `keyring/v2/PBKDF2-SHA256/<iter>/<salt>` |
 | Storage | JSON `{"v":2,"kdf","iter","salt","iv","ct"}` in `localStorage['kr_vault']` |
-| On decryption failure | The unlock form reports that the saved vault could not be opened |
+| On decryption failure | Enter the old vault password, or confirm a reset that downloads the original ciphertext first |
 
 New users get an empty vault on first login. Existing users get their decrypted vault. Older formats are migrated on login: pre-v2 encrypted vaults (`btoa(iv + ct)`, 210 000 iterations, salt in `kr_salt`) are re-encrypted as v2 with a new salt, and legacy plaintext `kr_accounts` are encrypted and removed. Crypto code is in `keyring-crypto.jsx`; details in `SECURITY.md`.
 
@@ -36,9 +37,11 @@ same-origin Web Lock and compares the stored envelope with the tab's previous
 snapshot. Stale writes are refused. A failed save retains its draft for retry
 or export. The success message follows the storage write.
 
-Imports support the legacy plaintext format and the encrypted v2 export. The
-browser checks the file size before reading and validates the export, record
-counts, field lengths, and IDs before displaying imported records.
+Imports support Keyring exports and plaintext Aegis TOTP exports. The browser
+validates file size, record counts, Base32 secrets, TOTP parameters, used-code
+indexes, and IDs before offering to replace the vault. An encrypted export can
+use its original password. Oversized stored vaults can be opened for read-only
+recovery and encrypted export.
 
 ## TOTP engine
 
@@ -86,7 +89,8 @@ interface Vault {
 | `keyring-crypto.jsx` | Vault envelope (PBKDF2 + AES-GCM), legacy decrypt, import/export, vault shape validation |
 | `keyring-totp.js` | Base32, provisioning, and RFC 6238 |
 | `keyring-lib.jsx` | shared icons, `Tile`, `Countdown`, `Toast`, `useClock`, demo seed data |
-| `keyring-app.jsx` | Root vault app — auth state machine, explicit vault persistence, account/backup CRUD, drag reorder, export/import |
+| `keyring-session.js` | Vault loading, migration, rotation, optimistic writes, and recovery-code updates |
+| `keyring-app.jsx` | React session state, locking, account and recovery-code actions, export/import |
 | `keyring-screens.jsx` | `AccountRow` (live code display + tap-to-copy), `BackupCard`, `AddModal`, `AddBackupModal` |
 | `credential-app.jsx` | Redirects legacy credential URLs |
 | `tweaks-panel.jsx` | Floating tweaks panel — `useTweaks` hook, `TweakRadio`, `TweakColor`, drag to reposition |

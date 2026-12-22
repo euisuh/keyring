@@ -5,7 +5,7 @@ services:
     container_name: keyring
     restart: unless-stopped
     ports:
-      - "0.0.0.0:8088:80"
+      - "127.0.0.1:8088:80"
     depends_on:
       keyring-auth:
         condition: service_healthy

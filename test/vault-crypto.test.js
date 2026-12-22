@@ -3,6 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { runInNewContext } = require('node:vm');
+const { loadVaultSession } = require('../public/keyring-session.js');
 const K = require('../public/keyring-crypto.jsx');
 
 const PW = 'correct-horse';
@@ -46,18 +47,8 @@ test('migration keeps legacy salt for stale-tab writes', async () => {
     setItem: (key, value) => storage.set(key, value),
     removeItem: (key) => storage.delete(key),
   };
-  const source = readFileSync(require.resolve('../public/keyring-app.jsx'), 'utf8');
-  const start = source.indexOf('const handleLogin = async');
-  const end = source.indexOf('const handleGuestLogin', start);
-  assert.ok(start >= 0 && end > start);
-  // Execute the app's login handler without JSX or a browser.
-  const login = runInNewContext(`${source.slice(start, end)}; handleLogin;`, {
-    ...K, localStorage,
-    vaultParams: { current: null }, baseKey: { current: null }, vaultLoaded: { current: false },
-    setAccounts() {}, setBackups() {}, setUser() {},
-  });
   const stale = await K.openVault(LEGACY_VAULT, base, LEGACY_SALT);
-  await login('alice@example.com', PW);
+  await loadVaultSession(localStorage, PW);
   assert.equal(JSON.parse(localStorage.getItem('kr_vault')).v, 2);
 
   const updated = { ...VAULT, accounts: [...VAULT.accounts, { ...VAULT.accounts[0], id: 'a2', issuer: 'New' }] };
@@ -68,7 +59,7 @@ test('migration keeps legacy salt for stale-tab writes', async () => {
   localStorage.setItem('kr_vault', K.b64enc(new Uint8Array([...iv, ...ct])));
   const reopened = await K.openVault(localStorage.getItem('kr_vault'), base, localStorage.getItem('kr_salt'));
   assert.deepEqual(reopened.data, updated);
-  await login('alice@example.com', PW);
+  await loadVaultSession(localStorage, PW);
   assert.deepEqual((await K.openVault(localStorage.getItem('kr_vault'), base)).data, updated);
   assert.equal(localStorage.getItem('kr_salt'), LEGACY_SALT);
 });

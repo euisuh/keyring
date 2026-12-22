@@ -85,9 +85,14 @@ file is unencrypted.
 ## Operational notes
 
 - Use HTTPS. Web Crypto works only in secure contexts.
-- Changing the password in `KEYRING_CREDENTIAL` does not re-encrypt existing
-  vaults, and an encrypted export opens only under the password it was made
-  with. Changing the password currently means re-adding accounts.
+- After server credential rotation, the browser can re-encrypt the vault
+  using the old vault password and the new login password. Encrypted backups
+  still use the password that created them.
+- Auto-lock limits exposure on an unattended unlocked browser. It clears
+  the decrypted view and key references after the configured idle or hidden
+  timeout. An unresolved save defers auto-lock so it can be retried or
+  exported. Clipboard contents remain under the operating system’s control.
+
 - Rolling back to a version older than v2 after a vault has been migrated
   makes the vault unreadable to that older version. The data is still intact,
   and redeploying v2 makes it readable again.

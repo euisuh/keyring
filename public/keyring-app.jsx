@@ -3,13 +3,9 @@ const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
   "theme": "dark",
   "accent": "#7dd3fc",
   "density": "comfy",
-  "layout": "full"
+  "layout": "full",
+  "lockMinutes": 5
 }/*EDITMODE-END*/;
-
-function load(key, fallback) {
-  try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; }
-  catch (e) { return fallback; }
-}
 
 // ── ?demo=1 means "opened without admin" → ephemeral guest session that never
 //    touches the saved vault. Presentation state comes from local settings. ──
@@ -28,6 +24,7 @@ const KR_INIT_TWEAKS = (() => {
       if (parsed.accent) d.accent = parsed.accent;
       if (parsed.density) d.density = parsed.density;
       if (parsed.layout) d.layout = parsed.layout;
+      if ([1, 5, 15].includes(parsed.lockMinutes)) d.lockMinutes = parsed.lockMinutes;
     }
   } catch (e) {}
   return d;
@@ -49,7 +46,9 @@ function App() {
   const [user, setUser] = React.useState(KR_DEMO ? GUEST : null);
   const active = React.useRef(null);
   const pending = React.useRef(null);
-  const saving = React.useRef(false);
+  const saving = React.useRef(null);
+  const latestVault = React.useRef(KR_DEMO ? { accounts: SEED_ACCOUNTS, backups: SEED_BACKUP } : null);
+  const [readOnly, setReadOnly] = React.useState(false);
   const [saveStatus, setSaveStatus] = React.useState('');
   const [stale, setStale] = React.useState(false);
   const [tab, setTab] = React.useState('auth');
@@ -59,48 +58,24 @@ function App() {
   const [adding, setAdding] = React.useState(false);
   const [addingBackup, setAddingBackup] = React.useState(false);
   const [editing, setEditing] = React.useState(null);
+  const [importRetry, setImportRetry] = React.useState(null);
   const [toast, showToast] = useToast();
   const { step, left, stepFor, leftFor } = useClock(!!user);
 
-  const handleLogin = async (email, pw, isActive = () => true) => {
-    const base = await passwordKey(pw);
-    let stored = localStorage.getItem('kr_vault');
-    let data = { accounts: [], backups: [] };
-    let params = null;
-    let legacyPlain = false;
-    if (stored !== null) {
-      let opened;
-      try { opened = await openVault(stored, base, localStorage.getItem('kr_salt')); }
-      catch { throw new Error('Could not unlock the saved vault. Check its password.'); }
-      data = sanitizeVault(opened.data);
-      if (!opened.legacy && opened.params.iter >= KDF_ITER) params = opened.params;
-    } else {
-      const legacy = load('kr_accounts', null);
-      if (legacy) {
-        data = sanitizeVault({ accounts: legacy, backups: load('kr_backups', []) });
-        legacyPlain = true;
-      }
-    }
-    if (!params) {
-      params = await newVaultKey(base);
-      const next = JSON.stringify(await sealVault(data, params));
-      await writeVault(localStorage, stored, next, isActive);
-      stored = next;
-      if (legacyPlain) {
-        localStorage.removeItem('kr_accounts');
-        localStorage.removeItem('kr_backups');
-      }
-    }
-    if (!isActive()) return;
-    vaultParams.current = params;
-    baseKey.current = base;
-    vaultLoaded.current = stored;
-    setAccounts(data.accounts);
-    setBackups(data.backups);
+  const handleLogin = async (email, pw, options) => {
+    const result = await loadVaultSession(localStorage, pw, options);
+    if (!options.isActive()) return;
+    vaultParams.current = result.params;
+    baseKey.current = result.base;
+    vaultLoaded.current = result.snapshot;
+    latestVault.current = result.data;
+    setAccounts(result.data.accounts);
+    setBackups(result.data.backups);
+    setReadOnly(result.readOnly);
     setUser({ name: email.split('@')[0] || 'You', email, guest: false });
   };
 
-  const handleGuestLogin = () => { location.href = '/keyring/?demo=1'; };
+  const handleGuestLogin = () => { location.href = '?demo=1'; };
 
   const clearSession = () => {
     active.current = null;
@@ -108,6 +83,7 @@ function App() {
     vaultParams.current = null;
     vaultLoaded.current = null;
     pending.current = null;
+    latestVault.current = null;
   };
 
   React.useEffect(() => {
@@ -126,12 +102,11 @@ function App() {
   const persist = async () => {
     const draft = pending.current;
     if (!draft || saving.current || !vaultParams.current) return;
-    saving.current = true;
     setSaveStatus('Saving vault…');
     const isActive = () => pending.current === draft && !!vaultParams.current;
     try {
-      const next = JSON.stringify(await sealVault(draft.data, vaultParams.current));
-      await writeVault(localStorage, vaultLoaded.current, next, isActive);
+      saving.current = saveVaultDraft(localStorage, vaultLoaded.current, draft.data, vaultParams.current, isActive);
+      const next = await saving.current;
       if (!isActive()) return;
       vaultLoaded.current = next;
       pending.current = null;
@@ -143,15 +118,17 @@ function App() {
         setSaveStatus(`Unsaved changes. ${error.message}`);
       }
     } finally {
-      saving.current = false;
+      saving.current = null;
     }
   };
 
   const changeVault = (data, message) => {
     if (!KR_DEMO && !vaultParams.current) return false;
+    if (readOnly) { showToast('Export this read-only vault before making changes'); return false; }
     if (pending.current) { showToast('Resolve the pending save first'); return false; }
     try { data = sanitizeVault(data); }
     catch (error) { showToast(error.message); return false; }
+    latestVault.current = data;
     setAccounts(data.accounts);
     setBackups(data.backups);
     if (KR_DEMO) {
@@ -163,10 +140,69 @@ function App() {
     return true;
   };
 
-  const handleSignOut = () => {
-    if (pending.current && !window.confirm('Lock and discard unsaved changes?')) return;
-    clearSession();
-    location.replace('/keyring/');
+  const handleSignOut = (automatic = false) => {
+    if (pending.current && (automatic === true || !window.confirm('Lock and discard unsaved changes?'))) return false;
+    ReactDOM.flushSync(() => {
+      clearSession();
+      setUser(null);
+      setAccounts([]);
+      setBackups([]);
+      setAdding(false);
+      setAddingBackup(false);
+      setEditing(null);
+      setImportRetry(null);
+      setQuery('');
+      setTab('auth');
+      setStale(false);
+      setSaveStatus('');
+      showToast('');
+    });
+    return true;
+  };
+
+  React.useEffect(() => {
+    if (!user || user.guest) return;
+    const timeout = t.lockMinutes * 60_000;
+    let last = Date.now(), hidden = document.hidden ? last : null, timer;
+    const check = () => {
+      clearTimeout(timer);
+      const left = Math.min(last, hidden ?? last) + timeout - Date.now();
+      if (left <= 0) {
+        if (!handleSignOut(true)) timer = setTimeout(check, 1000);
+      } else timer = setTimeout(check, left);
+      return left > 0;
+    };
+    const activity = () => {
+      if (check() && !document.hidden) { last = Date.now(); check(); }
+    };
+    const visibility = () => {
+      if (document.hidden) hidden = Date.now();
+      if (check() && !document.hidden) { hidden = null; check(); }
+    };
+    const beforeUnload = (event) => {
+      if (pending.current) { event.preventDefault(); event.returnValue = ''; }
+    };
+    check();
+    window.addEventListener('pointerdown', activity, true);
+    window.addEventListener('keydown', activity, true);
+    document.addEventListener('visibilitychange', visibility);
+    window.addEventListener('beforeunload', beforeUnload);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('pointerdown', activity, true);
+      window.removeEventListener('keydown', activity, true);
+      document.removeEventListener('visibilitychange', visibility);
+      window.removeEventListener('beforeunload', beforeUnload);
+    };
+  }, [user, t.lockMinutes]);
+
+  const downloadVault = (text, name = 'keyring') => {
+    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${name}-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   // ── export / import ──
@@ -176,31 +212,40 @@ function App() {
     let text;
     try { text = await buildExport({ accounts, backups }, vaultParams.current); }
     catch { showToast('Export failed'); return; }
-    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
-    const a = document.createElement('a');
-    a.href = url; a.download = `keyring-${new Date().toISOString().slice(0, 10)}.json`; a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    downloadVault(text);
     showToast('Encrypted vault exported');
   };
-  const handleImportFile = (e) => {
-    const file = e.target.files?.[0]; if (!file) return;
-    const input = e.target;
-    if (file.size > MAX_IMPORT_BYTES) { input.value = ''; showToast('Import file is too large'); return; }
-    const unlock = active.current;
-    const reader = new FileReader();
-    reader.onload = async (ev) => {
-      input.value = '';
-      let imported;
-      try { imported = await readExport(ev.target.result, baseKey.current); }
-      catch { showToast('Invalid file or wrong password'); return; }
-      if (!unlock || active.current !== unlock) return;
-      const { accounts: accs, backups: bkps, encrypted } = imported;
-      const note = encrypted ? '' : ' This file is unencrypted; delete it after importing.';
-      if (window.confirm(`Import ${accs.length} accounts? This replaces your current vault.${note}`)) {
-        changeVault({ accounts: accs, backups: bkps }, `Imported ${accs.length} accounts`);
+  const importVault = async (text, unlock, oldPassword) => {
+    if (!unlock || active.current !== unlock) return;
+    let imported;
+    try { imported = await readExport(text, baseKey.current, oldPassword); }
+    catch (error) {
+      if (active.current !== unlock) return;
+      if (error.name === 'OperationError') {
+        setImportRetry({ text, unlock, error: oldPassword === undefined ? '' : 'Could not open the export with that password.' });
+      } else {
+        setImportRetry(null);
+        showToast(error.message);
       }
-    };
-    reader.readAsText(file);
+      return;
+    }
+    if (active.current !== unlock) return;
+    setImportRetry(null);
+    const { accounts: accs, backups: bkps, encrypted } = imported;
+    const note = encrypted ? '' : ' This file is unencrypted; delete it after importing.';
+    if (window.confirm(`Import ${accs.length} accounts? This replaces your current vault.${note}`)) {
+      changeVault({ accounts: accs, backups: bkps }, `Imported ${accs.length} accounts`);
+    }
+  };
+
+  const handleImportFile = async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    event.target.value = '';
+    if (file.size > MAX_IMPORT_BYTES) { showToast('Import file is too large'); return; }
+    const unlock = active.current;
+    try { await importVault(await file.text(), unlock); }
+    catch { if (active.current === unlock) showToast('Could not read this import file'); }
   };
 
   // apply theme + accent + density to :root; sync theme to shared key
@@ -211,8 +256,8 @@ function App() {
     r.style.setProperty('--accent-soft', `color-mix(in oklab, ${t.accent} 14%, transparent)`);
     r.style.setProperty('--row-pad', t.density === 'compact' ? '8px 10px' : '13px 12px');
     try { localStorage.setItem('ej_theme', t.theme); } catch (e) {}
-    try { localStorage.setItem('kr_tweaks', JSON.stringify({ accent: t.accent, density: t.density, layout: t.layout })); } catch (e) {}
-  }, [t.theme, t.accent, t.density, t.layout]);
+    try { localStorage.setItem('kr_tweaks', JSON.stringify({ accent: t.accent, density: t.density, layout: t.layout, lockMinutes: t.lockMinutes })); } catch (e) {}
+  }, [t.theme, t.accent, t.density, t.layout, t.lockMinutes]);
 
   const compact = t.density === 'compact' || mobile;
   const full = t.layout === 'full' && !mobile;
@@ -222,21 +267,31 @@ function App() {
   // ── account actions ──
   const updateAccounts = (next, message) => changeVault({ accounts: next, backups }, message);
   const toggleFav = (id) => updateAccounts(accounts.map((x) => x.id === id ? { ...x, fav: !x.fav } : x));
-  const delAcc = (id) => updateAccounts(accounts.filter((x) => x.id !== id), 'Account removed');
+  const delAcc = (id) => {
+    const account = accounts.find((entry) => entry.id === id);
+    if (account && window.confirm(`Remove ${account.issuer}? Its secret will be deleted from this vault.`)) {
+      updateAccounts(accounts.filter((entry) => entry.id !== id), 'Account removed');
+    }
+  };
   const addAcc = (acc) => { if (updateAccounts([acc, ...accounts], `${acc.issuer} added`)) setAdding(false); };
   const saveAcc = (acc) => {
     if (updateAccounts(accounts.map((x) => x.id === acc.id ? { ...x, ...acc } : x), `${acc.issuer} updated`)) setEditing(null);
   };
-  const copyCode = (issuer, code) => showToast(`Copied · ${code}`);
+  const copySession = active.current;
+  const copyCode = () => {
+    if (active.current === copySession && (copySession || KR_DEMO)) showToast('Code copied');
+  };
 
   const addBk = (bk) => {
     if (changeVault({ accounts, backups: [bk, ...backups] }, `${bk.issuer} backup codes added`)) setAddingBackup(false);
   };
-  const toggleUsed = (bid, idx, used) => changeVault({ accounts,
-    backups: backups.map((b) => b.id !== bid ? b : { ...b, used: [...new Set([
-      ...b.used.filter((i) => i !== idx), ...(used ? [idx] : []),
-    ])] }),
-  });
+  const toggleUsed = async (bid, idx, code, used) => {
+    const session = active.current;
+    try { await saving.current; } catch {}
+    if (active.current !== session || (!KR_DEMO && !session)) return;
+    const next = updateRecoveryUse(latestVault.current ?? { accounts, backups }, bid, idx, code, used);
+    if (next) changeVault(next, used ? 'Recovery code copied and marked used' : 'Recovery code marked unused');
+  };
 
   // ── drag reorder ──
   const dragId = React.useRef(null);
@@ -276,16 +331,27 @@ function App() {
         options={['#7dd3fc', '#84d8ff', '#c9b8ff', '#ffd479', '#ff9eb5']}
         onChange={(v) => setTweak('accent', v)} />
       <TweakSection label="Vault" />
+      {!user?.guest && <TweakRadio label="Auto-lock (minutes)" value={String(t.lockMinutes)}
+        options={['1', '5', '15']} onChange={(v) => setTweak('lockMinutes', Number(v))} />}
       <TweakRadio label="Layout" value={t.layout} options={['compact', 'full']} onChange={(v) => setTweak('layout', v)} />
       <TweakRadio label="Density" value={t.density} options={['comfy', 'compact']} onChange={(v) => setTweak('density', v)} />
     </TweaksPanel>
   );
 
-  if (!user) return <UnlockForm onDemo={handleGuestLogin} onUnlock={async (email, password) => {
+  if (!user) return <UnlockForm onDemo={handleGuestLogin} onUnlock={async (email, password, oldPassword, reset) => {
     const attempt = {};
     active.current = attempt;
     const isActive = () => active.current === attempt;
-    await handleLogin(email, password, isActive);
+    await handleLogin(email, password, {
+      oldPassword, isActive,
+      reset: reset ? (stored, salt) => {
+        if (!isActive() || !window.confirm('Download the encrypted backup and reset this local vault?')) {
+          throw Object.assign(new Error('Reset canceled.'), { recovery: true });
+        }
+        const backup = { format: 'keyring-local-recovery', version: 1, vault: stored, salt };
+        downloadVault(JSON.stringify(backup), 'keyring-recovery');
+      } : undefined,
+    });
     if (isActive()) setStale(localStorage.getItem('kr_vault') !== vaultLoaded.current);
   }} />;
 
@@ -350,7 +416,7 @@ function App() {
         <span style={{ fontSize: full ? 20 : 18, fontWeight: 800, letterSpacing: '.01em' }}>Keyring</span>
         <div style={{ flex: 1 }} />
         {themeBtn}
-        <button onClick={() => tab === 'backup' ? setAddingBackup(true) : setAdding(true)} title={tab === 'backup' ? 'Add backup codes' : 'Add account'} style={{
+        <button disabled={readOnly} onClick={() => tab === 'backup' ? setAddingBackup(true) : setAdding(true)} title={tab === 'backup' ? 'Add backup codes' : 'Add account'} style={{
           width: iconBtnSize, height: iconBtnSize, border: 'none', borderRadius: 7, background: 'var(--accent)',
           color: 'var(--bg)', display: 'grid', placeItems: 'center',
         }}>
@@ -358,12 +424,12 @@ function App() {
         </button>
         <AccountMenu user={user} size={iconBtnSize} onSignOut={handleSignOut}
           onExport={user.guest ? null : exportVault}
-          onImport={user.guest ? null : () => importRef.current?.click()} />
+          onImport={user.guest || readOnly ? null : () => importRef.current?.click()} />
       </header>
       <input ref={importRef} type="file" accept=".json" style={{ display: 'none' }} onChange={handleImportFile} />
 
-      {(saveStatus || stale) && <div role="status" style={{ padding: '8px 18px' }}>
-        {saveStatus} {stale && 'Vault changed in another tab.'}{' '}
+      {(saveStatus || stale || readOnly) && <div role="status" style={{ padding: '8px 18px' }}>
+        {readOnly && 'This vault exceeds current limits. Export is available in read-only mode.'} {saveStatus} {stale && 'Vault changed in another tab.'}{' '}
         {saveStatus.startsWith('Unsaved') && !stale && <button onClick={persist}>Retry save</button>}{' '}
         {saveStatus.startsWith('Unsaved') && <button onClick={exportVault}>Export unsaved vault</button>}{' '}
         {stale && <button onClick={handleSignOut}>Lock and reopen vault</button>}
@@ -391,7 +457,7 @@ function App() {
             <div style={full
               ? { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(360px, 1fr))', gap: 16, alignContent: 'start' }
               : { display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {backups.map((b) => <BackupCard key={b.id} b={b} onCopy={copyCode} onCopyError={() => showToast('Clipboard unavailable')} onToggleUsed={toggleUsed} />)}
+              {backups.map((b) => <BackupCard key={b.id} b={b} onCopyError={() => { if (KR_DEMO || active.current) showToast('Clipboard unavailable'); }} onToggleUsed={toggleUsed} />)}
             </div>
             <p style={{ fontSize: 12, color: 'var(--text-3)', textAlign: 'center', lineHeight: 1.5, margin: `${full ? 20 : 12}px 0 0` }}>
               Recovery codes are single‑use. Tap one to copy it and mark it used.
@@ -400,6 +466,18 @@ function App() {
         )}
       </div>
 
+      {importRetry && <form role="dialog" aria-label="Encrypted import" style={{ padding: 18 }} onSubmit={(event) => {
+        event.preventDefault();
+        const input = event.currentTarget.elements.exportPassword;
+        const password = input.value;
+        input.value = '';
+        void importVault(importRetry.text, importRetry.unlock, password);
+      }}>
+        <label>Export password <input name="exportPassword" type="password" autoComplete="off" required /></label>{' '}
+        <button>Unlock export</button>{' '}
+        <button type="button" onClick={() => setImportRetry(null)}>Cancel</button>
+        {importRetry.error && <div role="alert">{importRetry.error}</div>}
+      </form>}
       {adding && <AddModal onClose={() => setAdding(false)} onSave={addAcc} />}
       {addingBackup && <AddBackupModal onClose={() => setAddingBackup(false)} onSave={addBk} />}
       {editing && <AddModal onClose={() => setEditing(null)} onSave={saveAcc} initial={editing} />}
@@ -444,11 +522,11 @@ function AccountMenu({ user, size = 38, onSignOut, onExport, onImport }) {
             </div>
             <div style={{ fontSize: 12, color: 'var(--text-2)', marginTop: 2 }}>{user.email}</div>
           </div>
-          {onExport && onImport && <>
+          {onExport && <>
             {[
               [I.download, 'Export vault', () => { onExport(); setOpen(false); }],
               [I.upload,   'Import vault', () => { setOpen(false); setTimeout(() => onImport(), 50); }],
-            ].map(([icon, label, fn]) => (
+            ].filter(([, label]) => label !== 'Import vault' || onImport).map(([icon, label, fn]) => (
               <button key={label} onClick={fn} style={{
                 width: '100%', display: 'flex', alignItems: 'center', gap: 9, padding: '9px 10px',
                 border: 'none', background: 'transparent', borderRadius: 7, color: 'var(--text)',

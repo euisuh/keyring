@@ -132,9 +132,7 @@ function RowMenu({ acc, compact, onFav, onCopy, onEdit, onDelete }) {
 }
 
 /* ═══════════════════════════ BACKUP CARD ═══════════════════════════ */
-function BackupCard({ b, onCopy, onToggleUsed, onCopyError }) {
-  const latest = uR(onToggleUsed);
-  latest.current = onToggleUsed;
+function BackupCard({ b, onToggleUsed, onCopyError }) {
   const [open, setOpen] = uS(true);
   const used = b.used || [];
   const remaining = b.codes.length - used.length;
@@ -160,9 +158,8 @@ function BackupCard({ b, onCopy, onToggleUsed, onCopyError }) {
                 if (!used) {
                   try { await navigator.clipboard.writeText(c); }
                   catch { onCopyError(); return; }
-                  onCopy(b.issuer, c);
                 }
-                latest.current(b.id, i, !used);
+                onToggleUsed(b.id, i, c, !used);
               }}
                 title={used ? 'Mark unused' : 'Copy & mark used'}
                 className="mono" style={{
@@ -191,7 +188,9 @@ function AddModal({ onClose, onSave, initial }) {
   const [secret, setSecret] = uS(initial?.seed || '');
   const [reveal, setReveal] = uS(!editing);
   const [err, setErr] = uS('');
-  const [params, setParams] = uS({});
+  const [params, setParams] = uS(initial ? {
+    algorithm: initial.algorithm ?? 'SHA1', digits: initial.digits ?? 6, period: initial.period ?? 30,
+  } : {});
   const [camera, setCamera] = uS(false);
   const video = uR(null);
   const active = uR(true);
@@ -260,7 +259,13 @@ function AddModal({ onClose, onSave, initial }) {
   }, [camera]);
 
   const save = () => {
-    if (/^otpauth(?:-migration)?:/i.test(secret.trim())) { provision(secret); return; }
+    if (/^otpauth(?:-migration)?:/i.test(secret.trim())) {
+      try {
+        const entry = parseOtpAuth(secret);
+        onSave({ id: initial?.id || crypto.randomUUID(), ...entry, tone: initial?.tone || autoTone(entry.issuer), fav: initial?.fav || false });
+      } catch (error) { setErr(error.message); }
+      return;
+    }
     if (!issuer.trim()) { setErr('Service name is required.'); return; }
     if (KR_DEMO ? secret.replace(/\s/g, '').length < 6 : !isBase32(secret)) {
       setErr('Not a valid base32 secret.'); return;
@@ -320,7 +325,7 @@ function AddModal({ onClose, onSave, initial }) {
                   const text = e.clipboardData.getData('text').trim();
                   if (/^otpauth(?:-migration)?:/i.test(text)) { e.preventDefault(); provision(text); }
                 }}
-                onChange={(e) => { setSecret(e.target.value); setErr(''); }} />
+                onChange={(e) => { setSecret(e.target.value); setParams({ algorithm: 'SHA1', digits: 6, period: 30 }); setErr(''); }} />
               <button type="button" onClick={() => setReveal((s) => !s)} aria-label="Toggle secret"
                 style={{ position: 'absolute', right: 5, top: 5, width: 36, height: 36, border: 'none', background: 'transparent', color: 'var(--text-3)', borderRadius: 7, display: 'grid', placeItems: 'center' }}>
                 <Icon d={reveal ? I.eyeOff : I.eye} size={18} />
@@ -422,15 +427,20 @@ Object.assign(window, { AccountRow, BackupCard, AddModal, AddBackupModal });
 function UnlockForm({ onUnlock, onDemo }) {
   const [busy, setBusy] = uS(false);
   const [error, setError] = uS('');
+  const [recovery, setRecovery] = uS(false);
+  const secure = window.isSecureContext && !!window.crypto?.subtle;
   const request = uR(null);
   uE(() => () => request.current?.abort(), []);
 
   const submit = async (event) => {
     event.preventDefault();
-    if (request.current) return;
+    if (!secure || request.current) return;
     const fields = new FormData(event.currentTarget);
     const id = fields.get('id').trim();
     const password = fields.get('password');
+    const oldPassword = fields.get('oldPassword');
+    const reset = event.nativeEvent.submitter?.value === 'reset';
+    if (event.currentTarget.elements.oldPassword) event.currentTarget.elements.oldPassword.value = '';
     event.currentTarget.elements.password.value = '';
     const controller = new AbortController();
     request.current = controller;
@@ -444,9 +454,9 @@ function UnlockForm({ onUnlock, onDemo }) {
       if (response.status === 401) throw new Error('Incorrect username or password.');
       if (response.status === 429) throw new Error('Too many attempts. Try again shortly.');
       if (!response.ok) throw new Error('Auth service unavailable.');
-      if (!controller.signal.aborted) await onUnlock(id, password);
+      if (!controller.signal.aborted) await onUnlock(id, password, oldPassword, reset);
     } catch (error) {
-      if (!controller.signal.aborted) setError(error.message);
+      if (!controller.signal.aborted) { setError(error.message); if (error.recovery) setRecovery(true); }
     } finally {
       request.current = null;
       if (!controller.signal.aborted) setBusy(false);
@@ -460,8 +470,11 @@ function UnlockForm({ onUnlock, onDemo }) {
         <h1 style={{ margin: 0 }}>Unlock Keyring</h1>
         <label>Username <input name="id" required autoComplete="username" /></label>
         <label>Password <input name="password" type="password" required autoComplete="current-password" /></label>
+        {recovery && <label>Old vault password <input name="oldPassword" type="password" autoComplete="off" /></label>}
+        {!secure && <div role="alert">Unlock requires HTTPS or localhost.</div>}
         {error && <div role="alert" style={{ color: 'var(--warn)' }}>{error}</div>}
-        <button disabled={busy} style={{ padding: 8 }}>{busy ? 'Unlocking…' : 'Unlock vault'}</button>
+        <button disabled={busy || !secure} style={{ padding: 8 }}>{busy ? 'Unlocking…' : 'Unlock vault'}</button>
+        {recovery && <button disabled={busy || !secure} value="reset">Reset local vault</button>}
         <button type="button" onClick={onDemo} style={{ padding: 8 }}>Open demo vault</button>
       </form>
     </main>
