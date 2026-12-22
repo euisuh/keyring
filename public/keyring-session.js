@@ -12,15 +12,21 @@ async function loadVaultSession(storage, password, { oldPassword, reset, isActiv
   if (stored !== null) {
     let opened;
     try {
-      opened = await sessionCrypto.openVault(stored, base, salt);
+      opened = await sessionCrypto.openVault(stored, base, salt, sessionCrypto.MAX_RECOVERY_BYTES);
     } catch (error) {
       if (reset) {
-        reset(stored, salt);
+        const text = await reset(stored, salt);
+        let file;
+        try { file = JSON.parse(text); } catch {}
+        if (file?.format !== 'keyring-local-recovery' || file.version !== 1 ||
+            file.vault !== stored || file.salt !== salt) {
+          throw Object.assign(new Error('Select the recovery file downloaded for this vault.'), { recovery: true });
+        }
       } else {
         if (!oldPassword) {
           throw Object.assign(new Error('Enter the old vault password to recover your vault.'), { recovery: true });
         }
-        try { opened = await sessionCrypto.openVault(stored, await sessionCrypto.passwordKey(oldPassword), salt); }
+        try { opened = await sessionCrypto.openVault(stored, await sessionCrypto.passwordKey(oldPassword), salt, sessionCrypto.MAX_RECOVERY_BYTES); }
         catch { throw Object.assign(new Error('Could not unlock with the old vault password.'), { recovery: true }); }
       }
     }
@@ -34,9 +40,7 @@ async function loadVaultSession(storage, password, { oldPassword, reset, isActiv
     if (accounts !== null || backups !== null) {
       try {
         raw = { accounts: accounts === null ? [] : JSON.parse(accounts), backups: backups === null ? [] : JSON.parse(backups) };
-        if (!Array.isArray(raw.accounts) || !Array.isArray(raw.backups) ||
-            raw.accounts.some((entry) => !entry || typeof entry.seed !== 'string' || !entry.seed) ||
-            raw.backups.some((entry) => !Array.isArray(entry?.codes))) throw new Error();
+        raw = sessionCrypto.sanitizeImport(raw, false);
       } catch { throw new Error('Legacy vault data is corrupt. The original records were preserved.'); }
       legacyPlain = true;
     }
@@ -44,7 +48,7 @@ async function loadVaultSession(storage, password, { oldPassword, reset, isActiv
   let data, readOnly = false;
   try { data = sessionCrypto.sanitizeVault(raw); }
   catch (error) {
-    if (!/^Too many vault entries|^Vault entry exceeds limits|^Vault exceeds the storage limit/.test(error.message)) throw error;
+    if (!sessionCrypto.isVaultLimit(error)) throw error;
     data = sessionCrypto.sanitizeVault(raw, false);
     readOnly = true;
   }

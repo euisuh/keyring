@@ -198,7 +198,7 @@ function AddModal({ onClose, onSave, initial }) {
 
   const provision = (text) => {
     try {
-      const { issuer, account, seed, ...settings } = parseOtpAuth(text);
+      const { issuer, account, seed, ...settings } = parseOtpAuth(text, initial);
       setIssuer(issuer);
       setAccount(account);
       setSecret(seed);
@@ -261,7 +261,7 @@ function AddModal({ onClose, onSave, initial }) {
   const save = () => {
     if (/^otpauth(?:-migration)?:/i.test(secret.trim())) {
       try {
-        const entry = parseOtpAuth(secret);
+        const entry = parseOtpAuth(secret, initial);
         onSave({ id: initial?.id || crypto.randomUUID(), ...entry, tone: initial?.tone || autoTone(entry.issuer), fav: initial?.fav || false });
       } catch (error) { setErr(error.message); }
       return;
@@ -325,7 +325,7 @@ function AddModal({ onClose, onSave, initial }) {
                   const text = e.clipboardData.getData('text').trim();
                   if (/^otpauth(?:-migration)?:/i.test(text)) { e.preventDefault(); provision(text); }
                 }}
-                onChange={(e) => { setSecret(e.target.value); setParams({ algorithm: 'SHA1', digits: 6, period: 30 }); setErr(''); }} />
+                onChange={(e) => { setSecret(e.target.value); setErr(''); }} />
               <button type="button" onClick={() => setReveal((s) => !s)} aria-label="Toggle secret"
                 style={{ position: 'absolute', right: 5, top: 5, width: 36, height: 36, border: 'none', background: 'transparent', color: 'var(--text-3)', borderRadius: 7, display: 'grid', placeItems: 'center' }}>
                 <Icon d={reveal ? I.eyeOff : I.eye} size={18} />
@@ -424,7 +424,7 @@ function AddBackupModal({ onClose, onSave }) {
 
 Object.assign(window, { AccountRow, BackupCard, AddModal, AddBackupModal });
 
-function UnlockForm({ onUnlock, onDemo }) {
+function UnlockForm({ onUnlock, onDemo, notice }) {
   const [busy, setBusy] = uS(false);
   const [error, setError] = uS('');
   const [recovery, setRecovery] = uS(false);
@@ -440,6 +440,7 @@ function UnlockForm({ onUnlock, onDemo }) {
     const password = fields.get('password');
     const oldPassword = fields.get('oldPassword');
     const reset = event.nativeEvent.submitter?.value === 'reset';
+    const recoveryFile = fields.get('recoveryFile');
     if (event.currentTarget.elements.oldPassword) event.currentTarget.elements.oldPassword.value = '';
     event.currentTarget.elements.password.value = '';
     const controller = new AbortController();
@@ -447,14 +448,7 @@ function UnlockForm({ onUnlock, onDemo }) {
     setBusy(true);
     setError('');
     try {
-      const response = await fetch('/keyring/api/auth', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id, password }), signal: controller.signal,
-      });
-      if (response.status === 401) throw new Error('Incorrect username or password.');
-      if (response.status === 429) throw new Error('Too many attempts. Try again shortly.');
-      if (!response.ok) throw new Error('Auth service unavailable.');
-      if (!controller.signal.aborted) await onUnlock(id, password, oldPassword, reset);
+      await onUnlock(id, password, oldPassword, reset, recoveryFile);
     } catch (error) {
       if (!controller.signal.aborted) { setError(error.message); if (error.recovery) setRecovery(true); }
     } finally {
@@ -471,10 +465,14 @@ function UnlockForm({ onUnlock, onDemo }) {
         <label>Username <input name="id" required autoComplete="username" /></label>
         <label>Password <input name="password" type="password" required autoComplete="current-password" /></label>
         {recovery && <label>Old vault password <input name="oldPassword" type="password" autoComplete="off" /></label>}
+        {notice && <div role="status">{notice}</div>}
         {!secure && <div role="alert">Unlock requires HTTPS or localhost.</div>}
         {error && <div role="alert" style={{ color: 'var(--warn)' }}>{error}</div>}
         <button disabled={busy || !secure} style={{ padding: 8 }}>{busy ? 'Unlocking…' : 'Unlock vault'}</button>
-        {recovery && <button disabled={busy || !secure} value="reset">Reset local vault</button>}
+        {recovery && <>
+          <label>Downloaded recovery file <input name="recoveryFile" type="file" accept=".json" /></label>
+          <button disabled={busy || !secure} value="reset">Download recovery or verify and reset</button>
+        </>}
         <button type="button" onClick={onDemo} style={{ padding: 8 }}>Open demo vault</button>
       </form>
     </main>

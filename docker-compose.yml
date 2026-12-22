@@ -2,21 +2,16 @@ services:
   keyring-nginx:
     build: .
     image: ghcr.io/euisuh/keyring:${KEYRING_VERSION:-latest}
-    container_name: keyring
     restart: unless-stopped
     ports:
       - "127.0.0.1:8088:80"
-    depends_on:
-      keyring-auth:
-        condition: service_healthy
 
   keyring-auth:
     build: ./auth
     image: ghcr.io/euisuh/keyring-auth:${KEYRING_VERSION:-latest}
-    container_name: keyring-auth
     restart: unless-stopped
     environment:
-      KEYRING_CREDENTIAL: ${KEYRING_CREDENTIAL:?KEYRING_CREDENTIAL must be set in .env}
+      KEYRING_CREDENTIAL_HASH: ${KEYRING_CREDENTIAL_HASH:-}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/keyring/api/health')"]
       interval: 5s

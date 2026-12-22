@@ -1,8 +1,12 @@
 # Keyring
 
-Self-hosted TOTP vault with a static browser app and a small Flask credential
-gate. Vault data stays in the browser, encrypted with AES-GCM; there is no
-database or cloud sync.
+[![Tests](https://github.com/euisuh/keyring/actions/workflows/test.yml/badge.svg)](https://github.com/euisuh/keyring/actions/workflows/test.yml)
+[![MIT license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+Keyring is a self-hosted TOTP vault you install from your browser. Unlock with
+one local vault password and carry encrypted JSON backups between browsers.
+Vault data stays in the browser. The app works offline after its first online
+visit caches the app files.
 
 ![Keyring vault](docs/screenshots/vault.png)
 
@@ -12,21 +16,18 @@ database or cloud sync.
 - **OTP provisioning** — enter a Base32 secret, paste an `otpauth://totp/` URI, or upload a QR image. Camera scanning is available on browsers with `BarcodeDetector`. QR decoding runs locally.
 - **AES-GCM-256 vault** — PBKDF2-HMAC-SHA-256 (600 000 iterations, 16-byte random salt) → AES-GCM-256 with a fresh 12-byte random IV per save and the header bound as associated data. Stored as a versioned JSON envelope in `localStorage`; see [SECURITY.md](SECURITY.md)
 - **Backup codes** — per-service recovery code sets with tap-to-copy and used-state tracking
-- **Import and export** — encrypted JSON backup and restore; older plaintext exports still import. Limits are 4 MiB, 500 accounts, 100 recovery-code sets, and 100 codes per set.
-- **Save recovery** — stale tabs cannot overwrite newer data. If saving fails, the draft stays in the tab for retry or encrypted export.
+- **Import and export** — encrypted JSON backup and restore; older plaintext exports still import. Writable vault limits are 4 MiB, 500 accounts, 100 recovery-code sets, and 100 codes per set. Encrypted recovery supports selective import.
+- **Save recovery** — stale tabs cannot overwrite newer data. Failed saves can be retried or exported while unlocked. Auto-lock stores an encrypted draft when browser storage permits.
 - **Demo mode** — `?demo=1` loads sample accounts without touching the real vault
 - **Drag reorder** — HTML5 drag-and-drop to reorder accounts
 - **Tweaks panel** — live accent color, density, layout, and theme switching
-- **Mobile-ready** — responsive layout plus a standalone-capable web app manifest
+- **Installable web app** — responsive layout, home-screen icon, and offline vault access
 
 ## Before you deploy
 
-- Keyring supports one login credential, supplied as
-  `KEYRING_CREDENTIAL=identifier:password`.
 - Vaults are browser-local. Clearing site data removes the vault unless it was
   exported first; another browser or device starts with an empty vault.
-- The frontend loads fonts from Google Fonts. All scripts, including React,
-  are served from the app's own origin.
+- Scripts are served from the app's origin. The interface uses system fonts.
 - Use HTTPS outside localhost and a current browser with Web Crypto and Web Locks.
 
 ## Stack
@@ -36,31 +37,35 @@ database or cloud sync.
 | Frontend | HTML + React 18 UMD (vendored); JSX precompiled with esbuild at build time |
 | Styles | CSS custom properties (dark/light themes, accent theming) |
 | Crypto | `window.crypto.subtle` — PBKDF2, AES-GCM, and HMAC |
-| Auth backend | Flask 3 + Gunicorn (single `POST /keyring/api/auth` endpoint) |
+| Legacy credential API | Optional Flask 3 + Gunicorn endpoint |
 | Server | nginx:alpine |
 | Container | Docker + Docker Compose |
 
 ## How it works
 
-Open `/keyring/` and unlock in place. nginx proxies the credential check to
-Flask. The browser then derives the vault key, opens the encrypted local
-vault, and generates TOTP codes. Refreshing, signing out, or returning
+Open `/keyring/` and enter the vault password. First unlock creates an empty
+vault. The username is a display label. On later unlocks, the browser derives
+the key and decrypts the local vault. Refreshing, signing out, or returning
 through browser history requires another unlock.
 
 ## Vault recovery and migration
 
-- After changing the server credential, sign in with the new password and then
-  enter the **Old vault password** when prompted. Keyring re-encrypts the local
-  vault with the new password. Repeat this on each browser with a saved vault.
-- To import an older encrypted export, enter its original password when
-  prompted. If you cannot unlock a local vault, **Reset local vault** asks for
-  confirmation and downloads its encrypted recovery file before replacing it.
-  Keep that file and its original password.
-- Oversized existing vaults open read-only with encrypted export available.
-  A corrupt legacy plaintext record blocks migration and stays in browser storage.
-- Keyring auto-locks after five idle or hidden minutes by default. Change the
-  timeout in **Tweaks**. A pending write defers auto-lock until it finishes.
-  If it fails, retry the save or export the draft before locking.
+- To change the local password, enter the new password and then provide the
+  **Old vault password** when prompted. Keyring re-encrypts the local vault
+  under the new password. Older exports still require their original password.
+- To reset a vault, download its recovery file, then select that file and
+  submit again with the new password. Keyring verifies the exact ciphertext
+  and legacy salt before replacing the vault. Keep the file and original password.
+- Encrypted vaults up to an 8 MiB recovery envelope can open read-only when
+  they exceed normal write limits. Export the vault, open the encrypted file
+  through **Import vault**, and select a subset within the write limits.
+  Invalid legacy plaintext records remain in browser storage.
+- Keyring auto-locks after five idle or hidden minutes by default. After
+  unlocking again, use **Restore draft**, **Export draft**, or **Discard draft**
+  for failed writes retained at timeout. Restoring replaces the current vault
+  after confirmation. If its password has changed, export the draft and
+  import it with the password used to seal it.
+
 - To migrate from Aegis, choose an unencrypted JSON export and open it through
   **Import vault**. Keyring validates the entire file before asking to replace
   the current vault. Only TOTP entries are supported. Export your current vault
@@ -78,9 +83,7 @@ through browser history requires another unlock.
 ```bash
 git clone https://github.com/euisuh/keyring.git
 cd keyring
-cp .env.example .env
-# Edit .env: set KEYRING_CREDENTIAL=your@email.com:yourpassword
-docker compose up -d --build
+docker compose up -d --build keyring-nginx
 ```
 
 Open `http://localhost:8088/keyring/`. Standalone Compose binds port 8088 to loopback. For a remote deployment, serve Keyring through an HTTPS
@@ -89,12 +92,11 @@ reverse proxy.
 For nginx-proxy-manager, run:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.npm.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.npm.yml up -d --build keyring-nginx
 ```
 
 Point the proxy at `keyring-nginx:80` on `nginx-proxy-manager_default`.
-The override removes the published host port. Check `/keyring/api/health`
-through the HTTPS hostname after deployment.
+The override removes the published host port. Open `/keyring/` through the HTTPS hostname after deployment.
 
 ### Release images
 
@@ -106,27 +108,37 @@ and verifies the staged images before promoting their tags.
 
 ### Live demo
 
-[![Live demo](https://img.shields.io/badge/Live%20demo-Keyring-0369a1)](https://euisuh.github.io/keyring/keyring/?demo=1)
-
-The demo uses sample accounts and resets on reload. The hosted link becomes
-available after the Pages workflow deploys. Select **GitHub Actions** as the
-Pages source in repository settings and run **Live demo** from `main`.
-Preview the same build locally with `npm run build -- --pages` and a static
-server.
+The Pages build opens an ephemeral sample vault. Preview it with
+`npm run build -- --pages` and serve `dist/` locally. For a hosted demo,
+select **GitHub Actions** as the Pages source and run **Live demo** from `main`.
 
 ### Environment variables
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `KEYRING_CREDENTIAL` | Login credential in `identifier:password` format | Required |
+| `KEYRING_CREDENTIAL_HASH` | Optional legacy API verifier as `identifier:salt_hex:digest_hex` | Unset |
 | `KEYRING_VERSION` | Image tag for both containers | `latest` |
 
-### Health check
+### Optional legacy API
 
-```bash
-curl http://localhost:8088/keyring/api/health
-# {"status": "ok"}
+The browser unlock flow uses a separate local password. If an integration
+still uses the credential endpoint, give it a dedicated password. Generate
+its scrypt verifier, configure `KEYRING_CREDENTIAL_HASH`, and start both
+Compose services.
+
+```python
+from getpass import getpass
+from hashlib import scrypt
+from secrets import token_bytes
+
+identifier = input("Legacy API identifier: ")
+salt = token_bytes(16)
+digest = scrypt(getpass("Legacy API password: ").encode(), salt=salt,
+                n=32768, r=8, p=3, dklen=32, maxmem=64 * 1024 * 1024)
+print(f"{identifier}:{salt.hex()}:{digest.hex()}")
 ```
+
+With both services running, `GET /keyring/api/health` reports API health.
 
 ### Build step
 
@@ -138,6 +150,7 @@ The browser never compiles JSX. `npm run build` (`scripts/build.mjs`) does this:
    they stay separate classic scripts that share globals, loaded in order by
    the HTML.
 3. Copies React 18.3.1 UMD and jsQR from `node_modules` to `dist/vendor/`.
+4. Versions the service worker cache with a hash of the app files. The Pages build also embeds the CSP.
 
 Versions are pinned in `package.json` and `package-lock.json`. The `Dockerfile`
 runs this in a `node:22-alpine` build stage (`npm ci && npm run build`) and
@@ -157,15 +170,7 @@ python3 -m http.server 8080 -d dist
 Rebuild after editing any file in `public/`. A plain static server does not
 send the CSP; nginx does.
 
-For auth, run the Flask service separately:
-
-```bash
-cd auth
-pip install --require-hashes -r requirements.txt
-KEYRING_CREDENTIAL=you@email.com:pw python app.py
-```
-
-The standalone static server does not proxy auth. Open `http://localhost:8080/keyring/?demo=1` or use Compose to exercise login.
+Open `http://localhost:8080/keyring/` to use the local vault.
 
 ## Tests
 
@@ -195,7 +200,8 @@ Compose health, redirect, and auth responses (200, 401, 429). [RFC 6238](https:/
 
 The Playwright smoke test exercises unlock, one-click URI provisioning, reload,
 RFC-vector display and clipboard copy, import replacement, and auto-lock.
-It stubs the auth response. The Compose smoke script tests the real auth proxy.
+Browser regressions also cover offline reload, stale drafts, old passwords,
+verified reset, encrypted import retry, and editing custom OTP settings.
 
 ```bash
 npm ci
@@ -256,16 +262,15 @@ SECURITY.md
 - nginx sends this Content-Security-Policy on HTML responses:
 
   ```
-  default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'
+  default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'
   ```
 
-  Scripts load only from the app's own origin: no inline scripts, no `eval`, no CDN. `style-src` keeps `'unsafe-inline'` for the inline `<style>` blocks and React `style` props, plus the Google Fonts stylesheet.
-- The unlock form sends the password to the same-origin auth endpoint and uses it in memory to open the vault.
-- The Flask service reads its login credential from `KEYRING_CREDENTIAL`, compares both fields as UTF-8 bytes with `hmac.compare_digest`, and has no database.
-- The vault password is the login password, so whoever holds the server's `.env` can decrypt a copied vault.
+  The Pages build embeds this policy without the HTTP-only frame directive. Scripts load only from the app's own origin: no inline scripts, no `eval`, no CDN. `style-src` keeps `'unsafe-inline'` for the inline `<style>` blocks and React `style` props.
+- Vault passwords are used locally. The optional legacy API stores a salted
+  scrypt verifier for its separate credential.
 - React and ReactDOM are vendored from npm (pinned in `package-lock.json`) instead of loaded from a CDN; Babel is not shipped.
 - nginx sends `X-Frame-Options: SAMEORIGIN`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: strict-origin-when-cross-origin` headers on all responses.
-- The credential gate is marked `noindex, nofollow` in its meta tags. `robots.txt` also disallows `/credential` and `/keyring/`.
+- The legacy credential redirect is marked `noindex, nofollow` in its meta tags. `robots.txt` also disallows `/credential` and `/keyring/`.
 
 This is a small self-hosted project, not an independently audited password
 manager. Browser compromise or script injection can expose a vault while it is

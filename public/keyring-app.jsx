@@ -10,7 +10,7 @@ const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
 // ── ?demo=1 means "opened without admin" → ephemeral guest session that never
 //    touches the saved vault. Presentation state comes from local settings. ──
 const KR_PARAMS = new URLSearchParams(location.search);
-const KR_DEMO = KR_PARAMS.get('demo') === '1';
+const KR_DEMO = document.documentElement.hasAttribute('data-demo-only') || KR_PARAMS.get('demo') === '1';
 const KR_INIT_TWEAKS = (() => {
   const d = { ...TWEAK_DEFAULTS };
   try {
@@ -58,6 +58,9 @@ function App() {
   const [adding, setAdding] = React.useState(false);
   const [addingBackup, setAddingBackup] = React.useState(false);
   const [editing, setEditing] = React.useState(null);
+  const [selection, setSelection] = React.useState(null);
+  const [drafts, setDrafts] = React.useState([]);
+  const [lockNotice, setLockNotice] = React.useState('');
   const [importRetry, setImportRetry] = React.useState(null);
   const [toast, showToast] = useToast();
   const { step, left, stepFor, leftFor } = useClock(!!user);
@@ -72,6 +75,10 @@ function App() {
     setAccounts(result.data.accounts);
     setBackups(result.data.backups);
     setReadOnly(result.readOnly);
+    try {
+      const savedDrafts = JSON.parse(localStorage.getItem('kr_vault_draft') || '[]');
+      if (Array.isArray(savedDrafts)) setDrafts(savedDrafts.filter((item) => typeof item === 'string' && item.startsWith('{')));
+    } catch { showToast('Could not read stored encrypted drafts'); }
     setUser({ name: email.split('@')[0] || 'You', email, guest: false });
   };
 
@@ -83,6 +90,7 @@ function App() {
     vaultParams.current = null;
     vaultLoaded.current = null;
     pending.current = null;
+    saving.current = null;
     latestVault.current = null;
   };
 
@@ -104,27 +112,33 @@ function App() {
     if (!draft || saving.current || !vaultParams.current) return;
     setSaveStatus('Saving vault…');
     const isActive = () => pending.current === draft && !!vaultParams.current;
+    const write = saveVaultDraft(localStorage, vaultLoaded.current, draft.data, vaultParams.current, isActive);
+    saving.current = write;
     try {
-      saving.current = saveVaultDraft(localStorage, vaultLoaded.current, draft.data, vaultParams.current, isActive);
-      const next = await saving.current;
+      const next = await write;
       if (!isActive()) return;
       vaultLoaded.current = next;
       pending.current = null;
+      setReadOnly(false);
       setSaveStatus('');
-      if (draft.message) showToast(draft.message);
+      if (draft.recovered) {
+        try { await updateDrafts((items) => items.filter((item) => item !== draft.recovered)); }
+        catch { if (vaultParams.current) showToast('Vault saved. Could not remove the encrypted draft.'); }
+      }
+      if (draft.message && vaultParams.current) showToast(draft.message);
     } catch (error) {
       if (isActive()) {
         setStale(localStorage.getItem('kr_vault') !== vaultLoaded.current);
         setSaveStatus(`Unsaved changes. ${error.message}`);
       }
     } finally {
-      saving.current = null;
+      if (saving.current === write) saving.current = null;
     }
   };
 
-  const changeVault = (data, message) => {
+  const changeVault = (data, message, { replace = false, recovered } = {}) => {
     if (!KR_DEMO && !vaultParams.current) return false;
-    if (readOnly) { showToast('Export this read-only vault before making changes'); return false; }
+    if (readOnly && !replace) { showToast('Export this read-only vault before making changes'); return false; }
     if (pending.current) { showToast('Resolve the pending save first'); return false; }
     try { data = sanitizeVault(data); }
     catch (error) { showToast(error.message); return false; }
@@ -134,15 +148,37 @@ function App() {
     if (KR_DEMO) {
       if (message) showToast(message);
     } else {
-      pending.current = { data, message };
+      pending.current = { data, message, recovered };
       void persist();
     }
     return true;
   };
 
+  const updateDrafts = async (update) => {
+    const write = () => {
+      const key = 'kr_vault_draft';
+      const next = update(JSON.parse(localStorage.getItem(key) || '[]'));
+      if (next.length) localStorage.setItem(key, JSON.stringify(next));
+      else localStorage.removeItem(key);
+      if (vaultParams.current) setDrafts(next);
+    };
+    if (navigator.locks) await navigator.locks.request('keyring-recovery-drafts', write);
+    else write();
+  };
+
   const handleSignOut = (automatic = false) => {
-    if (pending.current && (automatic === true || !window.confirm('Lock and discard unsaved changes?'))) return false;
+    const draft = pending.current;
+    if (draft && automatic !== true && !window.confirm('Lock and discard unsaved changes?')) return false;
+    if (automatic === true && draft && !draft.recovered) {
+      void sealVault(draft.data, vaultParams.current)
+        .then((envelope) => updateDrafts((items) => [...items, JSON.stringify(envelope)]))
+        .catch(() => {
+          if (vaultParams.current) showToast('Browser storage could not retain the previous unsaved changes');
+          else setLockNotice('Locked. Browser storage could not retain the unsaved changes.');
+        });
+    }
     ReactDOM.flushSync(() => {
+      setLockNotice('');
       clearSession();
       setUser(null);
       setAccounts([]);
@@ -151,6 +187,8 @@ function App() {
       setAddingBackup(false);
       setEditing(null);
       setImportRetry(null);
+      setSelection(null);
+      setDrafts([]);
       setQuery('');
       setTab('auth');
       setStale(false);
@@ -168,7 +206,7 @@ function App() {
       clearTimeout(timer);
       const left = Math.min(last, hidden ?? last) + timeout - Date.now();
       if (left <= 0) {
-        if (!handleSignOut(true)) timer = setTimeout(check, 1000);
+        handleSignOut(true);
       } else timer = setTimeout(check, left);
       return left > 0;
     };
@@ -231,10 +269,14 @@ function App() {
     }
     if (active.current !== unlock) return;
     setImportRetry(null);
+    if (imported.selective) {
+      setSelection(imported);
+      return;
+    }
     const { accounts: accs, backups: bkps, encrypted } = imported;
     const note = encrypted ? '' : ' This file is unencrypted; delete it after importing.';
     if (window.confirm(`Import ${accs.length} accounts? This replaces your current vault.${note}`)) {
-      changeVault({ accounts: accs, backups: bkps }, `Imported ${accs.length} accounts`);
+      changeVault({ accounts: accs, backups: bkps }, `Imported ${accs.length} accounts`, { replace: true });
     }
   };
 
@@ -242,7 +284,7 @@ function App() {
     const file = event.target.files?.[0];
     if (!file) return;
     event.target.value = '';
-    if (file.size > MAX_IMPORT_BYTES) { showToast('Import file is too large'); return; }
+    if (file.size > MAX_RECOVERY_BYTES + 2048) { showToast('Import file is too large'); return; }
     const unlock = active.current;
     try { await importVault(await file.text(), unlock); }
     catch { if (active.current === unlock) showToast('Could not read this import file'); }
@@ -338,22 +380,36 @@ function App() {
     </TweaksPanel>
   );
 
-  if (!user) return <UnlockForm onDemo={handleGuestLogin} onUnlock={async (email, password, oldPassword, reset) => {
+  if (!user) return <UnlockForm notice={lockNotice} onDemo={handleGuestLogin} onUnlock={async (email, password, oldPassword, reset, file) => {
     const attempt = {};
     active.current = attempt;
     const isActive = () => active.current === attempt;
     await handleLogin(email, password, {
       oldPassword, isActive,
       reset: reset ? (stored, salt) => {
-        if (!isActive() || !window.confirm('Download the encrypted backup and reset this local vault?')) {
-          throw Object.assign(new Error('Reset canceled.'), { recovery: true });
+        if (file?.size) {
+          if (file.size > MAX_RECOVERY_BYTES + 2048) throw new Error('Recovery file is too large.');
+          return file.text();
         }
         const backup = { format: 'keyring-local-recovery', version: 1, vault: stored, salt };
         downloadVault(JSON.stringify(backup), 'keyring-recovery');
+        throw Object.assign(new Error('Select the downloaded file and enter your new password again to reset.'), { recovery: true });
       } : undefined,
     });
     if (isActive()) setStale(localStorage.getItem('kr_vault') !== vaultLoaded.current);
   }} />;
+
+  const restoreDraft = async (draft) => {
+    const session = active.current;
+    try {
+      const { data } = await openVault(draft, baseKey.current);
+      if (active.current === session && window.confirm('Replace the current vault with this unsaved draft?')) {
+        changeVault(data, 'Draft restored', { replace: true, recovered: draft });
+      }
+    } catch {
+      if (active.current === session) showToast('Could not unlock this draft with the current vault password');
+    }
+  };
 
   const padX = full ? 32 : 18;
   const themeBtn = (
@@ -424,7 +480,7 @@ function App() {
         </button>
         <AccountMenu user={user} size={iconBtnSize} onSignOut={handleSignOut}
           onExport={user.guest ? null : exportVault}
-          onImport={user.guest || readOnly ? null : () => importRef.current?.click()} />
+          onImport={user.guest ? null : () => importRef.current?.click()} />
       </header>
       <input ref={importRef} type="file" accept=".json" style={{ display: 'none' }} onChange={handleImportFile} />
 
@@ -466,6 +522,45 @@ function App() {
         )}
       </div>
 
+      {drafts.length > 0 && <div role="status" style={{ padding: '8px 18px' }}>
+        {drafts.map((draft, index) => <div key={index}>
+          Encrypted unsaved draft {index + 1}{' '}
+          <button onClick={() => restoreDraft(draft)}>Restore draft</button>{' '}
+          <button onClick={() => downloadVault(JSON.stringify({
+            format: 'keyring-local-recovery', version: 1, vault: draft, salt: null,
+          }), 'keyring-draft')}>Export draft</button>{' '}
+          <button onClick={() => {
+            if (window.confirm('Discard this encrypted draft?')) {
+              void updateDrafts((items) => items.filter((item) => item !== draft))
+                .catch(() => showToast('Could not discard the draft'));
+            }
+          }}>Discard draft</button>
+        </div>)}
+      </div>}
+      {selection && <form role="dialog" aria-label="Selective recovery" className="scroll" style={{ padding: 18 }} onSubmit={(event) => {
+        event.preventDefault();
+        const fields = new FormData(event.currentTarget);
+        const data = {
+          accounts: fields.getAll('accounts').map((index) => selection.accounts[index]),
+          backups: fields.getAll('backups').map((index) => selection.backups[index]),
+        };
+        if (!data.accounts.length && !data.backups.length) {
+          showToast('Select at least one entry to recover');
+          return;
+        }
+        if (window.confirm('Replace the current vault with the selected entries?') &&
+            changeVault(data, 'Selected entries imported', { replace: true })) setSelection(null);
+      }}>
+        <p>Select entries to recover within the writable vault limits.</p>
+        {['accounts', 'backups'].map((kind) => <fieldset key={kind}>
+          <legend>{kind === 'accounts' ? 'Accounts' : 'Recovery code sets'}</legend>
+          {selection[kind].map((entry, index) => <div key={entry.id}><label>
+            <input type="checkbox" name={kind} value={index} /> {entry.issuer} {entry.account}
+          </label></div>)}
+        </fieldset>)}
+        <button>Import selected entries</button>{' '}
+        <button type="button" onClick={() => setSelection(null)}>Cancel</button>
+      </form>}
       {importRetry && <form role="dialog" aria-label="Encrypted import" style={{ padding: 18 }} onSubmit={(event) => {
         event.preventDefault();
         const input = event.currentTarget.elements.exportPassword;
@@ -568,6 +663,9 @@ function Empty({ query }) {
 
 (function () {
   try { sessionStorage.removeItem('kr_pending_auth'); } catch {}
+  navigator.serviceWorker?.register('./service-worker.js').catch((error) => {
+    console.warn('Offline app setup failed', error);
+  });
   const keyringRoot = ReactDOM.createRoot(document.getElementById('root'));
 keyringRoot.render(<App />);
 window.addEventListener('pagehide', () => queueMicrotask(() => keyringRoot.unmount()));

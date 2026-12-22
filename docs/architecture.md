@@ -5,19 +5,19 @@
 nginx serves the React frontend at `/keyring/` and proxies
 `/keyring/api/` to Flask. The browser stores and opens the vault locally.
 
-## Auth flow
+## Unlock flow
 
-1. The unlock form posts the username and password to `/keyring/api/auth`.
-2. Flask compares the supplied fields with the configured credential. nginx
-   rate-limits the endpoint.
-3. After a successful response, the app derives a key and opens the local vault
-   in the same page. After a failed decryption, an old vault password can
-   recover the data. A successful recovery re-seals it under the new key.
-4. Manual lock, idle lock, and navigation clear the decrypted state and key
-   references. A pending save defers automatic lock. Browser history
-   restoration reloads the unlock screen.
+The app derives the vault key and opens the local vault in the browser. A
+failed decryption offers recovery with the previous password. Successful
+recovery re-seals the vault under the new key.
 
-The legacy `/credential` URL redirects to `/keyring/`.
+Manual lock, idle lock, and navigation clear decrypted state and key
+references. Auto-lock seals unsaved changes into encrypted draft storage when
+space is available. Browser history restoration reloads the unlock screen.
+
+The service worker caches the static app shell by build version. The legacy
+`/credential` URL redirects to `/keyring/`. The optional Flask API uses a
+separate scrypt verifier.
 
 ## Vault crypto
 
@@ -26,7 +26,7 @@ The legacy `/credential` URL redirects to `/keyring/`.
 | Key derivation | PBKDF2-HMAC-SHA-256, 600 000 iterations, 16-byte random salt stored in the envelope |
 | Encryption | AES-GCM-256, 12-byte random IV per save, AAD `keyring/v2/PBKDF2-SHA256/<iter>/<salt>` |
 | Storage | JSON `{"v":2,"kdf","iter","salt","iv","ct"}` in `localStorage['kr_vault']` |
-| On decryption failure | Enter the old vault password, or confirm a reset that downloads the original ciphertext first |
+| On decryption failure | Enter the old vault password, or reselect the downloaded recovery file for ciphertext verification before reset |
 
 New users get an empty vault on first login. Existing users get their decrypted vault. Older formats are migrated on login: pre-v2 encrypted vaults (`btoa(iv + ct)`, 210 000 iterations, salt in `kr_salt`) are re-encrypted as v2 with a new salt, and legacy plaintext `kr_accounts` are encrypted and removed. Crypto code is in `keyring-crypto.jsx`; details in `SECURITY.md`.
 
@@ -41,7 +41,8 @@ Imports support Keyring exports and plaintext Aegis TOTP exports. The browser
 validates file size, record counts, Base32 secrets, TOTP parameters, used-code
 indexes, and IDs before offering to replace the vault. An encrypted export can
 use its original password. Oversized stored vaults can be opened for read-only
-recovery and encrypted export.
+recovery and encrypted export. Imports of oversized encrypted files offer
+selection of a subset that fits the normal write limits.
 
 ## TOTP engine
 

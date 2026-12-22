@@ -1,4 +1,5 @@
 """Playwright browser regression tests against the built frontend."""
+import json
 import os
 import re
 from functools import partial
@@ -23,8 +24,6 @@ class BrowserTest(unittest.TestCase):
             channel = os.getenv("KEYRING_TEST_BROWSER")
             browser = playwright.chromium.launch(channel=channel)
             page = browser.new_page(permissions=["clipboard-read", "clipboard-write"], accept_downloads=True)
-            page.route("**/keyring/api/auth", lambda route: route.fulfill(json={"ok": True}))
-            page.route(re.compile(r"^https://fonts\.(?:googleapis|gstatic)\.com/"), lambda route: route.abort())
             page.clock.install(time=0)
             page.clock.pause_at(59000)
             page.goto(self.url, wait_until="domcontentloaded")
@@ -63,6 +62,176 @@ class BrowserTest(unittest.TestCase):
             unlock()
             expect(page.get_by_text("No accounts yet")).to_be_visible()
             browser.close()
+
+
+    def open_context(self, playwright):
+        browser = playwright.chromium.launch(channel=os.getenv("KEYRING_TEST_BROWSER"))
+        return browser.new_context(accept_downloads=True)
+
+    def submit(self, page, password, old_password=None, button="Unlock vault"):
+        page.get_by_label("Username").fill("ci@example.invalid")
+        page.get_by_label("Password", exact=True).fill(password)
+        if old_password is not None:
+            page.get_by_label("Old vault password").fill(old_password)
+        page.get_by_role("button", name=button, exact=True).click()
+
+    def unlock(self, page, password="fixture", old_password=None):
+        self.submit(page, password, old_password)
+        expect(page.get_by_title("Add account")).to_be_visible()
+
+    def import_file(self, page, payload):
+        page.locator('.app > input[type="file"]').set_input_files({
+            "name": "vault.json", "mimeType": "application/json", "buffer": payload,
+        })
+
+    def test_stale_write_retained_after_timed_lock(self):
+        with sync_playwright() as playwright:
+            context = self.open_context(playwright)
+            first = context.new_page()
+            second = context.new_page()
+            first.goto(self.url)
+            self.unlock(first)
+            second.clock.install()
+            second.goto(self.url)
+            self.unlock(second)
+            for page, issuer in [(first, "First"), (second, "Second")]:
+                page.get_by_title("Add account").click()
+                page.get_by_placeholder("JBSW Y3DP EHPK 3PXP").fill(
+                    f"otpauth://totp/{issuer}:alice?secret=JBSWY3DPEHPK3PXP"
+                )
+                page.get_by_role("button", name="Add to vault").click()
+                if page == first:
+                    expect(page.get_by_text("First added", exact=True)).to_be_visible()
+            expect(second.get_by_role("status")).to_contain_text("Unsaved changes.")
+            expect(second.get_by_role("status")).to_contain_text("Vault changed in another tab.")
+            second.clock.fast_forward(300_001)
+            expect(second.get_by_role("heading", name="Unlock Keyring")).to_be_visible()
+            second.wait_for_function("localStorage.getItem('kr_vault_draft') !== null")
+            self.assertNotIn("JBSWY3DPEHPK3PXP", second.evaluate("localStorage.kr_vault_draft"))
+            self.unlock(second)
+            expect(second.get_by_text("First", exact=True)).to_be_visible()
+            expect(second.get_by_text("Second", exact=True)).to_have_count(0)
+            second.once("dialog", lambda dialog: dialog.accept())
+            second.get_by_role("button", name="Restore draft").click()
+            expect(second.get_by_text("Second", exact=True)).to_be_visible()
+            expect(second.get_by_role("button", name="Restore draft")).to_have_count(0)
+
+    def test_old_password_and_encrypted_import_retry(self):
+        with sync_playwright() as playwright:
+            page = self.open_context(playwright).new_page()
+            page.goto(self.url)
+            self.unlock(page)
+            page.get_by_title("Add account").click()
+            page.get_by_placeholder("JBSW Y3DP EHPK 3PXP").fill(
+                "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP"
+            )
+            page.get_by_role("button", name="Add to vault").click()
+            expect(page.get_by_text("Example added", exact=True)).to_be_visible()
+            page.locator("header").get_by_role("button", name="C", exact=True).click()
+            with page.expect_download() as exported:
+                page.get_by_role("button", name="Export vault").click()
+            payload = exported.value.path().read_bytes()
+            page.reload()
+            self.submit(page, "new-password")
+            expect(page.get_by_label("Old vault password")).to_be_visible()
+            self.unlock(page, "new-password", old_password="fixture")
+            expect(page.get_by_text("Example", exact=True)).to_be_visible()
+            self.import_file(page, payload)
+            expect(page.get_by_role("dialog", name="Encrypted import")).to_be_visible()
+            page.get_by_label("Export password").fill("wrong")
+            page.get_by_role("button", name="Unlock export").click()
+            expect(page.get_by_role("alert")).to_contain_text("Could not open the export")
+            page.get_by_label("Export password").fill("fixture")
+            page.once("dialog", lambda dialog: dialog.accept())
+            page.get_by_role("button", name="Unlock export").click()
+            expect(page.get_by_text("Imported 1 accounts")).to_be_visible()
+
+    def test_reset_requires_verified_download(self):
+        with sync_playwright() as playwright:
+            page = self.open_context(playwright).new_page()
+            page.goto(self.url)
+            self.unlock(page)
+            original = page.evaluate("localStorage.kr_vault")
+            page.reload()
+            self.submit(page, "new-password")
+            expect(page.get_by_label("Old vault password")).to_be_visible()
+            reset = "Download recovery or verify and reset"
+            with page.expect_download() as recovery:
+                self.submit(page, "new-password", button=reset)
+            path = recovery.value.path()
+            self.assertEqual(json.loads(path.read_text())["format"], "keyring-local-recovery")
+            self.assertEqual(page.evaluate("localStorage.kr_vault"), original)
+            picker = page.get_by_label("Downloaded recovery file")
+            picker.set_input_files({"name": "wrong.json", "mimeType": "application/json", "buffer": b"{}"})
+            self.submit(page, "new-password", button=reset)
+            expect(page.get_by_role("alert")).to_contain_text("Select the recovery file")
+            self.assertEqual(page.evaluate("localStorage.kr_vault"), original)
+            picker.set_input_files(path)
+            self.submit(page, "new-password", button=reset)
+            expect(page.get_by_text("No accounts yet")).to_be_visible()
+            self.assertNotEqual(page.evaluate("localStorage.kr_vault"), original)
+
+    def test_edit_secret_retains_provisioned_settings(self):
+        with sync_playwright() as playwright:
+            page = self.open_context(playwright).new_page()
+            page.goto(self.url)
+            self.unlock(page)
+            page.get_by_title("Add account").click()
+            secret = page.get_by_placeholder("JBSW Y3DP EHPK 3PXP")
+            secret.fill("otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&algorithm=SHA512&digits=8&period=60")
+            page.get_by_role("button", name="Add to vault").click()
+            expect(page.get_by_text("Example added", exact=True)).to_be_visible()
+            page.get_by_title("More").click()
+            page.get_by_role("button", name="Edit secret").click()
+            secret.fill("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
+            page.get_by_role("button", name="Save changes").click()
+            expect(page.get_by_text("Example updated", exact=True)).to_be_visible()
+            page.reload()
+            self.unlock(page)
+            page.get_by_title("More").click()
+            page.get_by_role("button", name="Edit secret").click()
+            expect(page.get_by_text("SHA512 · 8 digits · 60s")).to_be_visible()
+
+    def test_oversized_export_can_restore_selected_accounts(self):
+        with sync_playwright() as playwright:
+            page = self.open_context(playwright).new_page()
+            page.goto(self.url)
+            self.unlock(page)
+            payload = page.evaluate("""async () => {
+                const params = await newVaultKey(await passwordKey('fixture'));
+                const accounts = Array.from({ length: 501 }, (_, index) => ({
+                    id: String(index), issuer: 'Recovery ' + index, account: 'alice',
+                    seed: 'JBSWY3DPEHPK3PXP',
+                }));
+                return buildExport({ accounts, backups: [] }, params);
+            }""")
+            self.import_file(page, payload.encode())
+            dialog = page.get_by_role("dialog", name="Selective recovery")
+            expect(dialog).to_be_visible()
+            dialog.get_by_label("Recovery 500 alice", exact=True).check()
+            page.once("dialog", lambda confirmation: confirmation.accept())
+            dialog.get_by_role("button", name="Import selected entries").click()
+            expect(dialog).to_have_count(0)
+            expect(page.get_by_text("Recovery 500", exact=True)).to_be_visible()
+            expect(page.get_by_text("Recovery 0", exact=True)).to_have_count(0)
+
+    def test_offline_reload_unlocks_saved_vault(self):
+        with sync_playwright() as playwright:
+            context = self.open_context(playwright)
+            page = context.new_page()
+            page.goto(self.url)
+            self.unlock(page)
+            page.get_by_title("Add account").click()
+            page.get_by_placeholder("JBSW Y3DP EHPK 3PXP").fill(
+                "otpauth://totp/Offline:alice?secret=JBSWY3DPEHPK3PXP"
+            )
+            page.get_by_role("button", name="Add to vault").click()
+            expect(page.get_by_text("Offline added", exact=True)).to_be_visible()
+            page.evaluate("navigator.serviceWorker.ready.then(() => true)")
+            context.set_offline(True)
+            page.reload()
+            self.unlock(page)
+            expect(page.get_by_title("Tap to copy")).to_have_text(re.compile(r"\d{3} \d{3}"))
 
 
 if __name__ == "__main__":

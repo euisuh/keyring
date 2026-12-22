@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## v1.0.0 — 2026-12-22
+
+- Unlock locally and install the app for offline use.
+- Lock with failed saves, retain encrypted drafts, and verify reset backups.
+- Recover selected entries from oversized encrypted vaults and preserve OTP
+  parameters when editing secrets.
 
 - Introduce the v2 vault envelope, authenticated metadata, and encrypted
   exports (#6).

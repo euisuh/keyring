@@ -42,10 +42,12 @@ test('old password rotates vault and opens an export with password fallback', as
   assert.deepEqual((await K.openVault(recovered.snapshot, recovered.base)).data, data);
   await assert.rejects(K.openVault(recovered.snapshot, original.base));
   assert.deepEqual(await K.readExport(exported, recovered.base, oldPassword), { ...data, encrypted: true });
-  let backup;
-  const reset = await loadVaultSession(storage, oldPassword, { locks, reset: (vault, salt) => {
-    backup = JSON.stringify({ format: 'keyring-local-recovery', version: 1, vault, salt });
-  } });
+  const backup = JSON.stringify({ format: 'keyring-local-recovery', version: 1, vault: recovered.snapshot, salt: null });
+  for (const invalid of [undefined, backup.replace('keyring-local-recovery', 'other'), backup.replace('PBKDF2', 'changed')]) {
+    await assert.rejects(loadVaultSession(storage, oldPassword, { locks, reset: () => invalid }), /Select the recovery file/);
+    assert.equal(storage.getItem('kr_vault'), recovered.snapshot);
+  }
+  const reset = await loadVaultSession(storage, oldPassword, { locks, reset: () => backup });
   assert.deepEqual(reset.data, { accounts: [], backups: [] });
   assert.deepEqual(await K.readExport(backup, reset.base, newPassword), { ...data, encrypted: true });
 });
@@ -60,8 +62,13 @@ test('oversized existing vault is readable and exportable without rewriting stor
   assert.equal(opened.readOnly, true);
   assert.deepEqual(opened.data, raw);
   assert.equal(storage.getItem('kr_vault'), snapshot);
-  const exported = JSON.parse(await K.buildExport(opened.data, opened.params));
-  assert.deepEqual((await K.openVault(exported.vault, opened.base)).data, raw);
+  const text = await K.buildExport(opened.data, opened.params);
+  assert.deepEqual((await K.openVault(JSON.parse(text).vault, opened.base)).data, raw);
+  const recovered = await K.readExport(text, opened.base);
+  assert.deepEqual(recovered, { ...raw, encrypted: true, selective: true });
+  const selected = K.sanitizeVault({ accounts: recovered.accounts.slice(0, 500), backups: [] });
+  await saveVaultDraft(storage, snapshot, selected, opened.params, () => true, locks);
+  assert.deepEqual((await K.readExport(await K.buildExport(selected, opened.params), opened.base)).accounts, selected.accounts);
 });
 
 test('pending draft cannot save after lock or overwrite a newer vault', async () => {
@@ -99,4 +106,34 @@ test('Aegis plaintext import preserves TOTP settings and rejects unsupported ent
     { ...account, id: entry.uuid, fav: true, algorithm: 'SHA512', digits: 8, period: 60 });
   file.db.entries.push({ ...entry, type: 'hotp' });
   await assert.rejects(K.readExport(JSON.stringify(file)), /TOTP entries only/);
+});
+
+test('legacy migration leaves invalid secrets and used indexes unchanged', async () => {
+  for (const raw of [
+    { ...data, accounts: [{ ...account, seed: 'INVALID!' }] },
+    { ...data, backups: [{ ...data.backups[0], used: [2] }] },
+  ]) {
+    const accounts = JSON.stringify(raw.accounts);
+    const backups = JSON.stringify(raw.backups);
+    const storage = fixture({ kr_accounts: accounts, kr_backups: backups });
+    await assert.rejects(loadVaultSession(storage, newPassword, { locks }), /original records were preserved/);
+    assert.equal(storage.getItem('kr_vault'), null);
+    assert.equal(storage.getItem('kr_accounts'), accounts);
+    assert.equal(storage.getItem('kr_backups'), backups);
+  }
+});
+
+test('encrypted exports above 4 MiB round-trip through bounded selective recovery', async () => {
+  const code = 'x'.repeat(256);
+  const raw = { accounts: [account], backups: Array.from({ length: 123 }, (_, i) => ({
+    ...data.backups[0], id: String(i), codes: Array(100).fill(code),
+  })) };
+  const base = await K.passwordKey(oldPassword);
+  const params = await K.newVaultKey(base);
+  const text = await K.buildExport(raw, params);
+  assert.ok(text.length > K.MAX_IMPORT_BYTES);
+  const storage = fixture({ kr_vault: JSON.stringify(JSON.parse(text).vault) });
+  assert.equal((await loadVaultSession(storage, oldPassword, { locks })).readOnly, true);
+  assert.deepEqual(await K.readExport(text, base), { ...raw, selective: true, encrypted: true });
+  await assert.rejects(K.readExport(' '.repeat(K.MAX_RECOVERY_BYTES + 2049), base), /too large/);
 });

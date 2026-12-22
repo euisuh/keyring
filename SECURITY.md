@@ -14,9 +14,10 @@ reproduce, and the impact you expect.
 | Data | Location | Form |
 |------|----------|------|
 | TOTP secrets, backup codes | `localStorage['kr_vault']` | AES-GCM-256 envelope (below) |
-| Vault password during unlock | Form and request memory | Sent to the same-origin auth endpoint and used locally for key derivation |
+| Vault password during unlock | Browser form and JS memory | Used locally for key derivation |
 | Derived vault key and PBKDF2 base key | JS memory (`useRef`) | Non-extractable `CryptoKey`s; dropped on sign-out or page navigation |
-| Login credential | Server env `KEYRING_CREDENTIAL` | Plaintext `identifier:password` |
+| Optional legacy API credential | Server env `KEYRING_CREDENTIAL_HASH` | Identifier and salted scrypt verifier |
+| Failed saves at auto-lock | `localStorage['kr_vault_draft']` | AES-GCM-256 envelope per draft |
 | Export file | Wherever you save it | AES-GCM-256 envelope under the vault password |
 | Theme and layout settings | `localStorage['ej_theme']`, `['kr_tweaks']` | Plaintext, not sensitive |
 
@@ -67,11 +68,10 @@ file is unencrypted.
   inline scripts, no `eval`, no third-party script hosts. The JSX is
   precompiled and React is vendored at image build time, so no script comes
   from a CDN. Fetch and image requests are limited to the app's own origin.
-  Styles still allow `'unsafe-inline'` and the Google Fonts stylesheet, which
-  has no Subresource Integrity hash.
-- **The server operator.** The vault password is the same as the login password
-  in `KEYRING_CREDENTIAL`. Anyone who can read the server's `.env` and also
-  get a copy of the browser's `localStorage` can decrypt the vault.
+  Styles allow `'unsafe-inline'` for inline layout rules.
+- **The server operator.** Vault passwords stay in the browser during normal use.
+  An operator who can change the served scripts can capture future passwords
+  or decrypted data. Use a separate credential for the optional legacy API.
 - **Sharing an origin with other apps.** `localStorage` and `sessionStorage`
   are scoped per origin. Serve Keyring from its own origin, not next to other apps.
 - **Clipboard.** Copied TOTP and backup codes stay on the clipboard. The app
@@ -85,13 +85,13 @@ file is unencrypted.
 ## Operational notes
 
 - Use HTTPS. Web Crypto works only in secure contexts.
-- After server credential rotation, the browser can re-encrypt the vault
-  using the old vault password and the new login password. Encrypted backups
+- To rotate the vault password, the browser re-encrypts the vault using
+  the old and new passwords. Encrypted backups
   still use the password that created them.
 - Auto-lock limits exposure on an unattended unlocked browser. It clears
   the decrypted view and key references after the configured idle or hidden
-  timeout. An unresolved save defers auto-lock so it can be retried or
-  exported. Clipboard contents remain under the operating system’s control.
+  timeout. It seals unsaved changes into an encrypted recovery draft when
+  storage has room. If the write fails, the vault still locks and shows an error. Clipboard contents remain under the operating system’s control.
 
 - Rolling back to a version older than v2 after a vault has been migrated
   makes the vault unreadable to that older version. The data is still intact,

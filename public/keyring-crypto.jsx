@@ -17,6 +17,7 @@ const MAX_ITER = 10000000;      // refuse envelopes that would hang the tab
 const SALT_LEN = 16;
 const IV_LEN = 12;
 const MAX_IMPORT_BYTES = 4 * 1024 * 1024;
+const MAX_RECOVERY_BYTES = 8 * 1024 * 1024;
 
 async function writeVault(storage, before, after, active = () => true, locks = globalThis.navigator?.locks) {
   const write = () => {
@@ -74,13 +75,13 @@ async function sealVault(data, { key, salt, iter }) {
   return { v: 2, kdf: KDF_NAME, iter, salt: saltB64, iv: b64enc(iv), ct: b64enc(ct) };
 }
 
-function parseEnvelope(env) {
+function parseEnvelope(env, maxBytes) {
   if (typeof env === 'string') env = JSON.parse(env);
   if (!env || env.v !== 2 || env.kdf !== KDF_NAME) throw new Error('Unsupported vault format');
   if (!Number.isInteger(env.iter) || env.iter < MIN_ITER || env.iter > MAX_ITER) throw new Error('Unsupported KDF parameters');
   if (typeof env.salt !== 'string' || env.salt.length !== 24 ||
       typeof env.iv !== 'string' || env.iv.length !== 16 ||
-      typeof env.ct !== 'string' || env.ct.length > MAX_IMPORT_BYTES) throw new Error('Malformed vault');
+      typeof env.ct !== 'string' || env.ct.length > maxBytes) throw new Error('Malformed vault');
   const salt = b64dec(env.salt), iv = b64dec(env.iv), ct = b64dec(env.ct);
   if (salt.length !== SALT_LEN || iv.length !== IV_LEN || ct.length < 16) throw new Error('Malformed vault');
   return { iter: env.iter, saltB64: env.salt, salt, iv, ct };
@@ -89,8 +90,8 @@ function parseEnvelope(env) {
 // Open a stored vault string (v2 envelope or legacy base64) or a v2 envelope
 // object. Throws on wrong password or any tampering.
 // Returns { data, params: {key, salt, iter}, legacy }.
-async function openVault(stored, baseKey, legacySaltB64) {
-  if (typeof stored === 'string' && stored.length > MAX_IMPORT_BYTES) throw new Error('Vault is too large');
+async function openVault(stored, baseKey, legacySaltB64, maxBytes = MAX_IMPORT_BYTES) {
+  if (typeof stored === 'string' && stored.length > maxBytes) throw new Error('Vault is too large');
   if (typeof stored === 'string' && !stored.trimStart().startsWith('{')) {
     if (!legacySaltB64) throw new Error('Legacy vault without salt');
     const salt = b64dec(legacySaltB64);
@@ -99,7 +100,7 @@ async function openVault(stored, baseKey, legacySaltB64) {
     const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.slice(0, IV_LEN) }, key, bytes.slice(IV_LEN));
     return { data: JSON.parse(new TextDecoder().decode(plain)), params: { key, salt, iter: LEGACY_ITER }, legacy: true };
   }
-  const e = parseEnvelope(stored);
+  const e = parseEnvelope(stored, maxBytes);
   const key = await deriveKey(baseKey, e.salt, e.iter);
   const plain = await crypto.subtle.decrypt(
     { name: 'AES-GCM', iv: e.iv, additionalData: envelopeAad(e.iter, e.saltB64) }, key, e.ct
@@ -164,15 +165,20 @@ function sanitizeVault(data, enforceLimits = true) {
 
 // Export file: {"format":"keyring-export","version":2,"exportedAt":...,"vault":<envelope>}
 async function buildExport(data, params) {
-  return JSON.stringify({ format: 'keyring-export', version: 2, exportedAt: new Date().toISOString(), vault: await sealVault(data, params) }, null, 2);
+  const vault = await sealVault(data, params);
+  if (vault.ct.length > MAX_RECOVERY_BYTES) throw new Error('Export exceeds the recovery limit');
+  return JSON.stringify({ format: 'keyring-export', version: 2, exportedAt: new Date().toISOString(), vault }, null, 2);
 }
 // Accepts v2 encrypted exports and v1 plaintext exports ({version:1, accounts, backups}).
-function sanitizeImport(data) {
-  const clean = sanitizeVault(data);
+function sanitizeImport(data, enforceLimits = true) {
+  const clean = sanitizeVault(data, enforceLimits);
   if (clean.accounts.length !== data.accounts.length || clean.backups.length !== (data.backups?.length ?? 0)) {
     throw new Error('Invalid export record');
   }
   for (const [index, backup] of (data.backups ?? []).entries()) {
+    if (backup.codes.some((code) => typeof code !== 'string' && !Number.isFinite(code))) {
+      throw new Error('Invalid recovery code');
+    }
     if (backup.used !== undefined && (!Array.isArray(backup.used) || backup.used.length !== clean.backups[index].used.length)) {
       throw new Error('Invalid used recovery-code indexes');
     }
@@ -207,28 +213,43 @@ function normalizeImport(file) {
 }
 
 async function readExport(text, baseKey, fallbackPassword) {
-  if (typeof text !== 'string' || text.length > MAX_IMPORT_BYTES) throw new Error('Import is too large');
-  const file = JSON.parse(text);
+  if (typeof text !== 'string' || text.length > MAX_RECOVERY_BYTES + 2048) throw new Error('Import is too large');
+  let file;
+  try { file = JSON.parse(text); }
+  catch (error) {
+    if (text.length > MAX_IMPORT_BYTES) throw new Error('Import is too large');
+    throw error;
+  }
   if (!file || typeof file !== 'object' || Array.isArray(file)) throw new Error('Invalid export');
   const localRecovery = file.version === 1 && file.format === 'keyring-local-recovery' && typeof file.vault === 'string';
   if (localRecovery || (file.version === 2 && file.format === 'keyring-export' && file.vault && typeof file.vault === 'object')) {
     let opened;
-    try { opened = await openVault(file.vault, baseKey, localRecovery ? file.salt : undefined); }
+    try { opened = await openVault(file.vault, baseKey, localRecovery ? file.salt : undefined, MAX_RECOVERY_BYTES); }
     catch (error) {
       if (error.name !== 'OperationError' || fallbackPassword === undefined) throw error;
-      opened = await openVault(file.vault, await passwordKey(fallbackPassword), localRecovery ? file.salt : undefined);
+      opened = await openVault(file.vault, await passwordKey(fallbackPassword), localRecovery ? file.salt : undefined, MAX_RECOVERY_BYTES);
     }
     const { data } = opened;
-    return { ...sanitizeImport(data), encrypted: true };
+    const clean = sanitizeImport(data, false);
+    try { return { ...sanitizeVault(clean), encrypted: true }; }
+    catch (error) {
+      if (!isVaultLimit(error)) throw error;
+      return { ...clean, encrypted: true, selective: true };
+    }
   }
+  if (text.length > MAX_IMPORT_BYTES) throw new Error('Import is too large');
   if (![undefined, 1].includes(file.version) || file.format !== undefined || file.vault !== undefined) {
     throw new Error('Unsupported export format');
   }
   return { ...sanitizeImport(normalizeImport(file)), encrypted: false };
 }
 
+function isVaultLimit(error) {
+  return /^(Too many vault entries|Vault entry exceeds limits|Vault exceeds the storage limit)/.test(error.message);
+}
+
 const KeyringCrypto = {
-  MAX_IMPORT_BYTES, writeVault, KDF_ITER, LEGACY_ITER, b64enc, b64dec, passwordKey, deriveKey, newVaultKey,
+  MAX_IMPORT_BYTES, MAX_RECOVERY_BYTES, isVaultLimit, sanitizeImport, writeVault, KDF_ITER, LEGACY_ITER, b64enc, b64dec, passwordKey, deriveKey, newVaultKey,
   sealVault, openVault, sanitizeVault, buildExport, readExport, normalizeImport,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = KeyringCrypto;

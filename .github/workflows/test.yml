@@ -42,6 +42,8 @@ jobs:
           node-version: "22"
       - run: npm ci
       - run: npm run build
+      - run: npm run build -- --pages
+      - run: KEYRING_PAGES_BUILD=1 node --test test/csp.test.js
 
   browser:
     runs-on: ubuntu-latest
@@ -62,7 +64,7 @@ jobs:
   containers:
     runs-on: ubuntu-latest
     env:
-      KEYRING_CREDENTIAL: ci@example.invalid:fixture
+      KEYRING_CREDENTIAL_HASH: ci@example.invalid:00000000000000000000000000000000:c2c208b4612080b8fed218eb580a8d0786dca66cb98ab842490d553db51055c0
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: docker compose config --quiet

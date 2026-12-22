@@ -42,7 +42,7 @@ async function realTotp(secret, step, { digits = 6, algorithm = 'SHA1' } = {}) {
   return String((mac.getUint32(offset) & 0x7fffffff) % (10 ** digits)).padStart(digits, '0');
 }
 
-function parseOtpAuth(text) {
+function parseOtpAuth(text, defaults = {}) {
   if (text.length > 4096) throw new Error('Provisioning URI is too long.');
   const uri = new URL(text.trim());
   if (uri.protocol !== 'otpauth:' || uri.host !== 'totp' || uri.username || uri.password || uri.hash) {
@@ -59,9 +59,9 @@ function parseOtpAuth(text) {
   const prefix = separator < 0 ? '' : label.slice(0, separator).trim();
   const account = label.slice(separator + 1).trim();
   const issuer = params.get('issuer')?.trim() || prefix || account;
-  const algorithm = (params.get('algorithm') ?? 'SHA1').toUpperCase();
-  const digits = params.get('digits') ?? '6';
-  const period = params.get('period') ?? '30';
+  const algorithm = (params.get('algorithm') ?? defaults.algorithm ?? 'SHA1').toUpperCase();
+  const digits = params.get('digits') ?? String(defaults.digits ?? 6);
+  const period = params.get('period') ?? String(defaults.period ?? 30);
   if (!account || issuer.length > 256 || account.length > 256 || (prefix && issuer !== prefix) ||
       !OTP_ALGORITHMS.includes(algorithm) || !['6', '8'].includes(digits) ||
       !/^\d{1,4}$/.test(period) || Number(period) < 1 || Number(period) > 3600) {
