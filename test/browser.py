@@ -14,6 +14,13 @@ import unittest
 from playwright.sync_api import expect, sync_playwright
 
 
+class RebuildRequestHandler(SimpleHTTPRequestHandler):
+    def end_headers(self):
+        # Keep the HTTP cache from supplying a shell from before the rebuild.
+        self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+
+
 class BrowserTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -29,7 +36,8 @@ class BrowserTest(unittest.TestCase):
             browser = playwright.chromium.launch(channel=channel)
             page = browser.new_page(permissions=["clipboard-read", "clipboard-write"], accept_downloads=True)
             page.clock.install(time=0)
-            page.clock.pause_at(59000)
+            # Playwright's Python clock takes Unix seconds for absolute times.
+            page.clock.pause_at(59)
             page.goto(self.url, wait_until="domcontentloaded")
 
             def unlock():
@@ -48,14 +56,14 @@ class BrowserTest(unittest.TestCase):
                 f"otpauth://totp/Vector:alice?secret={seed}&issuer=Vector&digits=8"
             )
             page.get_by_role("button", name="Add to vault").click()
-            expect(page.get_by_title("Tap to copy")).to_have_text("9426 7082")
+            expect(page.get_by_title("Tap to copy")).to_have_text("9428 7082")
             expect(page.get_by_role("status")).to_have_count(0)
             page.reload(wait_until="domcontentloaded")
             unlock()
             code = page.get_by_title("Tap to copy")
-            expect(code).to_have_text("9426 7082")
+            expect(code).to_have_text("9428 7082")
             code.click()
-            self.assertEqual(page.evaluate("navigator.clipboard.readText()"), "94267082")
+            self.assertEqual(page.evaluate("navigator.clipboard.readText()"), "94287082")
 
             page.once("dialog", lambda dialog: dialog.accept())
             page.locator('input[type="file"]').set_input_files({
@@ -296,7 +304,7 @@ class BrowserTest(unittest.TestCase):
             (build / "node_modules").symlink_to(root / "node_modules", target_is_directory=True)
             command = ["node", "scripts/build.mjs", "--pages"]
             subprocess.run(command, cwd=build, check=True)
-            with ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=build / "dist")) as server:
+            with ThreadingHTTPServer(("127.0.0.1", 0), partial(RebuildRequestHandler, directory=build / "dist")) as server:
                 Thread(target=server.serve_forever, daemon=True).start()
                 try:
                     url = f"http://127.0.0.1:{server.server_port}/keyring/"
@@ -325,9 +333,10 @@ class BrowserTest(unittest.TestCase):
                         current.close()
                     page = context.new_page()
                     page.goto(url)
+                    page.wait_for_function("navigator.serviceWorker.getRegistration().then((worker) => worker?.active?.state === 'activated')")
                     page.wait_for_function("(old) => caches.keys().then((keys) => keys.length === 1 && keys[0] !== old)", arg=old_cache)
                     context.set_offline(True)
-                    page.reload()
+                    self.assertTrue(page.reload().from_service_worker)
                     expect(page.locator('meta[name="rebuild"]')).to_have_attribute("content", "second")
                 finally:
                     server.shutdown()
