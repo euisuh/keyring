@@ -331,10 +331,13 @@ class BrowserTest(unittest.TestCase):
                     page.wait_for_function("navigator.serviceWorker.getRegistration().then((worker) => !!worker.waiting)")
                     for current in context.pages:
                         current.close()
+                    # Wait for the waiting worker to take over from a page outside its
+                    # scope; navigating into scope first can race and serve the old shell.
                     page = context.new_page()
-                    page.goto(url)
-                    page.wait_for_function("navigator.serviceWorker.getRegistration().then((worker) => worker?.active?.state === 'activated')")
+                    page.goto(url.removesuffix("keyring/"))
+                    page.wait_for_function("navigator.serviceWorker.getRegistration('./keyring/').then((worker) => !worker.waiting && worker.active?.state === 'activated')")
                     page.wait_for_function("(old) => caches.keys().then((keys) => keys.length === 1 && keys[0] !== old)", arg=old_cache)
+                    page.goto(url)
                     context.set_offline(True)
                     self.assertTrue(page.reload().from_service_worker)
                     expect(page.locator('meta[name="rebuild"]')).to_have_attribute("content", "second")
