@@ -32,7 +32,8 @@ class BrowserTest(unittest.TestCase):
 
     def test_unlock_add_reload_copy_import_and_idle_lock(self):
         with sync_playwright() as playwright:
-            channel = os.getenv("KEYRING_TEST_BROWSER")
+            # Use full Chromium for real tab activation in the clipboard test.
+            channel = os.getenv("KEYRING_TEST_BROWSER") or "chromium"
             browser = playwright.chromium.launch(channel=channel)
             page = browser.new_page(permissions=["clipboard-read", "clipboard-write"], accept_downloads=True)
             page.clock.install(time=0)
@@ -64,6 +65,19 @@ class BrowserTest(unittest.TestCase):
             expect(code).to_have_text("9428 7082")
             code.click()
             self.assertEqual(page.evaluate("navigator.clipboard.readText()"), "94287082")
+
+            other = page.context.new_page()
+            other.goto(self.url)
+            other.bring_to_front()
+            cdp = page.context.new_cdp_session(page)
+            cdp.send("Emulation.setFocusEmulationEnabled", {"enabled": False})
+            page.wait_for_function("!document.hasFocus()")
+            page.clock.fast_forward(30_001)
+            self.assertEqual(other.evaluate("navigator.clipboard.readText()"), "94287082")
+            page.bring_to_front()
+            page.wait_for_function("navigator.clipboard.readText().then(text => text === '')")
+            cdp.detach()
+            other.close()
 
             page.once("dialog", lambda dialog: dialog.accept())
             page.locator('input[type="file"]').set_input_files({
@@ -133,6 +147,36 @@ class BrowserTest(unittest.TestCase):
             second.get_by_role("button", name="Restore draft").click()
             expect(second.get_by_text("Second", exact=True)).to_be_visible()
             expect(second.get_by_role("button", name="Restore draft")).to_have_count(0)
+
+    def test_autolock_does_not_duplicate_a_committed_save(self):
+        with sync_playwright() as playwright:
+            context = self.open_context(playwright)
+            page = context.new_page()
+            page.clock.install()
+            page.goto(self.url)
+            self.unlock(page)
+            page.evaluate("""() => {
+                const request = navigator.locks.request.bind(navigator.locks);
+                navigator.locks.request = async (name, callback) => {
+                    const result = await request(name, callback);
+                    if (name === 'keyring-vault') {
+                        await new Promise(resolve => { window.finishSave = resolve; });
+                    }
+                    return result;
+                };
+            }""")
+            page.get_by_title("Add account").click()
+            page.get_by_placeholder("JBSW Y3DP EHPK 3PXP").fill(
+                "otpauth://totp/Committed:alice?secret=JBSWY3DPEHPK3PXP"
+            )
+            page.get_by_role("button", name="Add to vault").click()
+            page.wait_for_function("window.finishSave !== undefined")
+            page.clock.fast_forward(300_001)
+            expect(page.get_by_role("heading", name="Unlock Keyring")).to_be_visible()
+            page.evaluate("window.finishSave()")
+            self.unlock(page)
+            expect(page.get_by_text("Committed", exact=True)).to_be_visible()
+            self.assertIsNone(page.evaluate("localStorage.getItem('kr_vault_draft')"))
 
     def test_old_password_and_encrypted_import_retry(self):
         with sync_playwright() as playwright:

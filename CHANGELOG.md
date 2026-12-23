@@ -2,9 +2,12 @@
 
 ## Unreleased
 
-- Clear copied codes from the clipboard after 30 seconds if unchanged.
-- Skip non-TOTP Aegis entries instead of failing the import, and import
-  plaintext 2FAS TOTP backups.
+- Attempt to clear unchanged copied codes after 30 seconds when the tab has
+  focus and the browser allows clipboard access.
+- Import plaintext Aegis and 2FAS backups, skipping unsupported OTP types
+  and settings while rejecting malformed TOTP records and empty migrations.
+- Preserve unreadable vaults for recovery when unlock detects invalid records.
+- Add synthetic migration fixtures and a compatibility report.
 - Upgrade the legacy auth service to Gunicorn 27.0.1.
 - Confirm new vault passwords and show reminders to download an encrypted backup.
 - Recover valid accounts and individual recovery codes from legacy encrypted backups.

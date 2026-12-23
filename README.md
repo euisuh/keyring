@@ -82,13 +82,17 @@ through browser history requires another unlock.
   for failed writes retained at timeout. Restoring replaces the current vault
   after confirmation. If its password has changed, export the draft and
   import it with the password used to seal it.
+- Keyring attempts to clear copied TOTP and backup codes after 30 seconds,
+  or when focus returns if the tab was hidden or unfocused. Clearing depends
+  on browser clipboard permissions and only occurs if the copied value is
+  still on the clipboard. Locking also attempts any pending clear.
 
 - To migrate from Aegis or 2FAS, choose an unencrypted JSON export and open it
   through **Import vault**. Keyring validates the file before asking to replace
-  the current vault. Only TOTP entries are imported; HOTP and Steam entries are
-  skipped and the confirmation prompt shows how many. Encrypted 2FAS backups are
-  not supported. Export your current vault first and delete the plaintext file
-  after importing.
+  the current vault. The confirmation prompt counts skipped entries, including
+  HOTP, Steam, and TOTP entries with unsupported settings. A malformed TOTP
+  record or a backup with no supported TOTP entries stops the import. Export
+  your current vault first and delete the plaintext file after importing.
   [Aegis vault format](https://github.com/beemdevelopment/Aegis/blob/master/docs/vault.md)
 
 ### Command-line access
@@ -207,20 +211,24 @@ python3 -m venv .venv
 cd auth && ../.venv/bin/python -m unittest -v
 ```
 
-The Node tests (Node 20+, no dependencies) cover vault crypto (v2 round-trip,
+The Node tests (Node 22, dependencies installed via npm) cover vault crypto (v2 round-trip,
 legacy vault decryption, wrong password, IV uniqueness, tampering, KDF bounds,
 export/import) and the CSP: `test/csp.test.js` asserts the exact header value in
 `nginx.conf` and that the HTML pages load only same-origin `.js` files with no
 inline scripts:
 
 ```bash
-node --test test/*.test.js
+npm ci
+npm test
 ```
 
 The interoperability tests cover all Appendix B vectors across three
 algorithms, leading zeros, Base32 encoding, provisioning URIs, and a 60-second
 period. GitHub Actions also builds both images, runs `nginx -t`, and checks the
 Compose health, redirect, and auth responses (200, 401, 429). [RFC 6238](https://www.rfc-editor.org/rfc/rfc6238.html) · [Key URI Format](https://github.com/google/google-authenticator/wiki/Key-Uri-Format)
+
+The [authenticator compatibility report](docs/interoperability.md) lists
+reproducible migration checks and links to synthetic fixtures.
 
 The Playwright smoke test exercises unlock, one-click URI provisioning, reload,
 RFC-vector display and clipboard copy, import replacement, and auto-lock.

@@ -74,8 +74,10 @@ file is unencrypted.
   or decrypted data. Use a separate credential for the optional legacy API.
 - **Sharing an origin with other apps.** `localStorage` and `sessionStorage`
   are scoped per origin. Serve Keyring from its own origin, not next to other apps.
-- **Clipboard.** Copied TOTP and backup codes stay on the clipboard. The app
-  does not clear them.
+- **Clipboard.** Keyring attempts to clear copied TOTP and backup codes after
+  30 seconds. If the tab is hidden or unfocused, it waits for focus to return.
+  Clearing is best effort, depends on browser clipboard permissions, and only
+  runs if the clipboard still holds the copied value.
 - **Brute force per client behind a reverse proxy.** nginx sees the proxy's
   address unless you set `real_ip` for your proxy. In that case the rate limit
   is one bucket shared by all clients.
@@ -101,7 +103,9 @@ credentials.
 - Auto-lock limits exposure on an unattended unlocked browser. It clears
   the decrypted view and key references after the configured idle or hidden
   timeout. It seals unsaved changes into an encrypted recovery draft when
-  storage has room. If the write fails, the vault still locks and shows an error. Clipboard contents remain under the operating system’s control.
+  storage has room. If the recovery draft cannot be saved, the vault still
+  locks and shows an error. Locking also attempts any pending clipboard clear
+  when the tab is focused and the browser permits it.
 
 - Rolling back to a version older than v2 after a vault has been migrated
   makes the vault unreadable to that older version. The data is still intact,

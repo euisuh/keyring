@@ -2,7 +2,8 @@
 const sessionCrypto = typeof module !== 'undefined' && module.exports ? require('./keyring-crypto.jsx') : KeyringCrypto;
 
 const MIN_VAULT_PASSWORD = 10;
-const unreadableVault = (stored) => Object.assign(new Error('Stored vault is unreadable.'), { unreadable: stored });
+const unreadableVault = (stored, message = 'Stored vault is unreadable.') =>
+  Object.assign(new Error(message), { unreadable: stored });
 
 async function loadVaultSession(storage, password, { oldPassword, confirmPassword, reset, isActive, locks } = {}) {
   const validateNewPassword = () => {
@@ -53,23 +54,24 @@ async function loadVaultSession(storage, password, { oldPassword, confirmPasswor
     }
   }
   let data, readOnly = false;
-  try { data = sessionCrypto.sanitizeVault(raw); }
-  catch (error) {
-    if (!sessionCrypto.isVaultLimit(error)) {
-      if (stored !== null) throw unreadableVault(stored);
-      throw error;
+  try {
+    try { data = sessionCrypto.sanitizeImport(raw); }
+    catch (error) {
+      if (!sessionCrypto.isVaultLimit(error)) throw error;
+      data = sessionCrypto.sanitizeImport(raw, false);
+      readOnly = true;
     }
-    data = sessionCrypto.sanitizeVault(raw, false);
-    readOnly = true;
+  }
+  catch (error) {
+    if (stored !== null) {
+      throw unreadableVault(stored, 'Vault contains invalid records. The original vault was preserved.');
+    }
+    throw error;
   }
   if (readOnly && oldPassword && !reset) {
     throw new Error('Password unchanged. Unlock with the original password and recover a smaller vault before changing it.');
   }
   if (!params) {
-    if (!readOnly && stored !== null) {
-      try { data = sessionCrypto.sanitizeImport(raw); }
-      catch { throw new Error('Vault was not rewritten because it contains invalid records. The original vault was preserved.'); }
-    }
     params = await sessionCrypto.newVaultKey(base);
     if (!readOnly) {
       snapshot = await saveVaultDraft(storage, stored, data, params, isActive, locks, legacyRecords);

@@ -202,37 +202,61 @@ function sanitizeImport(data, enforceLimits = true) {
 }
 
 function normalizeImport(file) {
+  let entries, accounts;
+  const malformed = () => new Error('Invalid authenticator backup record');
   if (file.version === 1 && file.header && Object.hasOwn(file, 'db')) {
     if (file.header.slots != null || !Array.isArray(file.db?.entries)) {
       throw new Error('Use an unencrypted Aegis JSON export.');
     }
-    // HOTP, Steam and other types cannot be represented; skip them and report the count.
-    const totp = file.db.entries.filter((entry) => entry?.type === 'totp' && entry.info);
-    return { unsupported: file.db.entries.length - totp.length, accounts: totp.map((entry) => ({
-      id: entry.uuid, issuer: entry.issuer || entry.name, account: entry.name,
-      seed: entry.info.secret, algorithm: entry.info.algo, digits: entry.info.digits,
-      period: entry.info.period, fav: entry.favorite,
-    })) };
+    entries = file.db.entries;
+    accounts = entries.flatMap((entry) => {
+      if (typeof entry?.type !== 'string' || !entry.type.trim()) throw malformed();
+      if (entry.type !== 'totp') return [];
+      return [{
+        id: entry.uuid, issuer: entry.issuer || entry.name, account: entry.name,
+        seed: entry.info?.secret, algorithm: entry.info?.algo, digits: entry.info?.digits,
+        period: entry.info?.period, fav: entry.favorite,
+      }];
+    });
+  } else if (file.schemaVersion !== undefined) {
+    if (file.servicesEncrypted != null) throw new Error('Invalid import: encrypted 2FAS backups are not supported.');
+    if (!Array.isArray(file.services)) throw new Error('Invalid 2FAS backup');
+    entries = file.services;
+    accounts = entries.flatMap((entry) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw malformed();
+      const otp = entry.otp ?? {};
+      if (typeof otp !== 'object' || Array.isArray(otp)) throw malformed();
+      const type = otp.tokenType === undefined ? 'TOTP' : otp.tokenType;
+      if (typeof type !== 'string' || !type.trim()) throw malformed();
+      if (type.toUpperCase() !== 'TOTP') return [];
+      return [{
+        issuer: otp.issuer || entry.name, account: otp.account || otp.label || entry.name,
+        seed: entry.secret, algorithm: otp.algorithm, digits: otp.digits, period: otp.period,
+      }];
+    });
+  } else {
+    return file;
   }
-  // 2FAS plaintext backup. Encrypted ones (servicesEncrypted) are not supported.
-  if (Array.isArray(file.services) && file.schemaVersion !== undefined && file.servicesEncrypted === undefined) {
-    const totp = file.services.filter((entry) => entry && typeof entry.secret === 'string' &&
-      (entry.otp?.tokenType ?? 'TOTP').toUpperCase() === 'TOTP');
-    return { unsupported: file.services.length - totp.length, accounts: totp.map((entry) => ({
-      issuer: entry.otp?.issuer || entry.name, account: entry.otp?.account || entry.otp?.label || entry.name,
-      seed: entry.secret, algorithm: entry.otp?.algorithm, digits: entry.otp?.digits, period: entry.otp?.period,
-    })) };
-  }
-  return file;
+  const supported = accounts.filter(({ seed, algorithm, digits, period }) => {
+    if (!importSeedIsValid(seed) ||
+        (algorithm !== undefined && (typeof algorithm !== 'string' || !algorithm.trim())) ||
+        (digits !== undefined && !Number.isInteger(digits)) ||
+        (period !== undefined && !Number.isInteger(period))) throw malformed();
+    return (algorithm === undefined || ['SHA1', 'SHA256', 'SHA512'].includes(algorithm)) &&
+      (digits === undefined || [6, 8].includes(digits)) &&
+      (period === undefined || (period >= 1 && period <= 3600));
+  });
+  if (!supported.length) throw new Error('No supported TOTP entries in this backup.');
+  return { unsupported: entries.length - supported.length, accounts: supported };
 }
 
 async function readExport(text, baseKey, fallbackPassword) {
   if (typeof text !== 'string' || text.length > MAX_RECOVERY_BYTES + 2048) throw new Error('Import is too large');
   let file;
   try { file = JSON.parse(text); }
-  catch (error) {
+  catch {
     if (text.length > MAX_IMPORT_BYTES) throw new Error('Import is too large');
-    throw error;
+    throw new Error('Invalid export JSON');
   }
   if (!file || typeof file !== 'object' || Array.isArray(file)) throw new Error('Invalid export');
   const localRecovery = file.version === 1 && file.format === 'keyring-local-recovery' && typeof file.vault === 'string';

@@ -21,13 +21,36 @@ function secondsLeft(period = PERIOD) { return period - (Math.floor(Date.now() /
 /* copySecret — copy, then clear the clipboard after 30s if it still holds the
    copied value. Silent when clipboard read is denied. Throws if the copy fails. */
 const CLIPBOARD_CLEAR_MS = 30000;
-let clipboardTimer;
+let clipboardTimer, pendingClear, clearingClipboard;
+const clipboardIsFocused = () => !document.hidden && document.hasFocus();
+
+async function clearCopiedSecret() {
+  const copy = pendingClear;
+  if (!copy || clearingClipboard || !clipboardIsFocused()) return;
+  clearingClipboard = true;
+  try {
+    const held = await navigator.clipboard.readText();
+    if (pendingClear !== copy || !clipboardIsFocused()) return;
+    if (held === copy.text) await navigator.clipboard.writeText('');
+    if (pendingClear === copy) pendingClear = null;
+  } catch {
+    if (clipboardIsFocused() && pendingClear === copy) pendingClear = null;
+  } finally {
+    clearingClipboard = false;
+    if (pendingClear && pendingClear !== copy) void clearCopiedSecret();
+  }
+}
+
+window.addEventListener('focus', clearCopiedSecret);
+document.addEventListener('visibilitychange', clearCopiedSecret);
+
 async function copySecret(text) {
   await navigator.clipboard.writeText(text);
   clearTimeout(clipboardTimer);
-  clipboardTimer = setTimeout(async () => {
-    try { if (await navigator.clipboard.readText() === text) await navigator.clipboard.writeText(''); }
-    catch {}
+  pendingClear = null;
+  clipboardTimer = setTimeout(() => {
+    pendingClear = { text };
+    return clearCopiedSecret();
   }, CLIPBOARD_CLEAR_MS);
 }
 function fmtCode(c) { const half = c.length / 2; return c.slice(0, half) + ' ' + c.slice(half); }

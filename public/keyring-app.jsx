@@ -215,18 +215,22 @@ function App() {
 
   const handleSignOut = (automatic = false) => {
     if (KR_DEMO) {
+      void clearCopiedSecret();
       location.replace(KR_DEMO_ONLY ? location.pathname + '?demo=1' : location.pathname);
       return true;
     }
     const draft = pending.current;
     if (draft && automatic !== true && !window.confirm('Lock and discard unsaved changes?')) return false;
+    void clearCopiedSecret();
     if (automatic === true && draft && !draft.recovered) {
-      void sealVault(draft.data, vaultParams.current)
-        .then((envelope) => updateDrafts((items) => [...items, JSON.stringify(envelope)]))
-        .catch(() => {
-          if (vaultParams.current) showToast('Browser storage could not retain the previous unsaved changes');
-          else setLockNotice('Locked. Browser storage could not retain the unsaved changes.');
-        });
+      const params = vaultParams.current;
+      const keepDraft = () => sealVault(draft.data, params)
+        .then((envelope) => updateDrafts((items) => [...items, JSON.stringify(envelope)]));
+      const recovery = saving.current ? saving.current.catch(keepDraft) : keepDraft();
+      void recovery.catch(() => {
+        if (vaultParams.current) showToast('Browser storage could not retain the previous unsaved changes');
+        else setLockNotice('Locked. Browser storage could not retain the unsaved changes.');
+      });
     }
     ReactDOM.flushSync(() => {
       setLockNotice('');

@@ -225,6 +225,10 @@ test('password rotation preserves ciphertext when any stored record is invalid',
     const storage = fixture({ kr_vault: snapshot });
     await assert.rejects(loadVaultSession(storage, newPassword, { oldPassword, confirmPassword: newPassword, locks }),
       /original vault was preserved/);
+    await assert.rejects(loadVaultSession(storage, oldPassword, { locks }), {
+      message: 'Vault contains invalid records. The original vault was preserved.',
+      unreadable: snapshot,
+    });
     assert.equal(storage.getItem('kr_vault'), snapshot);
   }
 });

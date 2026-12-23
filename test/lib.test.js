@@ -6,17 +6,19 @@ const { runInNewContext } = require('node:vm');
 const { transformSync } = require('esbuild');
 
 // keyring-lib.jsx is a browser script. Compile it and run it against stubs.
-function loadLib({ now = 0, clipboard } = {}) {
-  const window = {};
+function loadLib({ now = 0, clipboard, hasFocus = () => true } = {}) {
+  const listeners = {};
+  const window = { addEventListener: (type, listener) => { listeners[type] = listener; } };
+  const document = { hasFocus, addEventListener: window.addEventListener };
   const timers = [];
   const code = transformSync(readFileSync(join(__dirname, '../public/keyring-lib.jsx'), 'utf8'), { loader: 'jsx' }).code;
   runInNewContext(code, {
-    window, navigator: { clipboard }, console, realTotp() {}, isBase32() {},
+    window, document, navigator: { clipboard }, console, realTotp() {}, isBase32() {},
     React: { useState() {}, useEffect() {}, useRef() {}, useCallback() {}, createElement() {} },
     Date: { now: () => now },
     setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimeout() {},
   });
-  return { lib: window, timers };
+  return { lib: window, timers, listeners };
 }
 
 test('nowStep and secondsLeft honour non-30-second periods', () => {
@@ -53,4 +55,24 @@ test('copySecret ignores a denied clipboard read but reports a failed copy', asy
   await timers.at(-1).fn();
   const failing = loadLib({ clipboard: { writeText: async () => { throw new Error('no'); } } }).lib;
   await assert.rejects(failing.copySecret('x'), /no/);
+});
+
+test('clipboard clear waits for focus and checks clipboard contents again', async () => {
+  let focused = false;
+  let held, reads = 0;
+  const { lib, timers, listeners } = loadLib({
+    hasFocus: () => focused,
+    clipboard: {
+      writeText: async (text) => { held = text; },
+      readText: async () => { reads++; return held; },
+    },
+  });
+  await lib.copySecret('123456');
+  await timers.at(-1).fn();
+  assert.equal(reads, 0);
+  assert.equal(held, '123456');
+  focused = true;
+  await listeners.focus();
+  assert.equal(reads, 1);
+  assert.equal(held, '');
 });

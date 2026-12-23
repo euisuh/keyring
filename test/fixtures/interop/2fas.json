@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 4,
+  "services": [
+    {
+      "name": "Example",
+      "secret": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA",
+      "otp": {
+        "account": "alice@example.test",
+        "issuer": "Example",
+        "algorithm": "SHA256",
+        "digits": 8,
+        "period": 60,
+        "tokenType": "TOTP"
+      }
+    }
+  ]
+}
