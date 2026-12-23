@@ -252,3 +252,21 @@ test('concurrent writers cannot replace a newer snapshot and failed writes can r
   await write('first', 'retry');
   assert.equal(value, 'retry');
 });
+
+test('Aegis accepts both trailing Base32 variants in the same backup', async () => {
+  const { base32Decode } = require('../public/keyring-totp.js');
+  const fixture = structuredClone(require('./fixtures/interop/aegis.json'));
+  const [entry] = fixture.db.entries;
+  entry.info.secret = 'JBSWY3DPEHPK3PXPAA';
+  fixture.db.entries.push({ ...entry, uuid: 'second', info: { ...entry.info, secret: 'JBSWY3DPEHPK3PXPAB' } });
+  const { accounts } = await K.readExport(JSON.stringify(fixture));
+  assert.deepEqual(accounts.map((account) => account.seed), [entry.info.secret, fixture.db.entries[1].info.secret]);
+  assert.deepEqual(base32Decode(accounts[0].seed), base32Decode(accounts[1].seed));
+});
+
+test('2FAS rejects unknown schemas and missing OTP settings', async () => {
+  const fixture = structuredClone(require('./fixtures/interop/2fas.json'));
+  await assert.rejects(K.readExport(JSON.stringify({ ...fixture, schemaVersion: 999 })), /Unsupported 2FAS/);
+  fixture.services[0].otp = null;
+  await assert.rejects(K.readExport(JSON.stringify(fixture)), /Invalid authenticator backup record/);
+});

@@ -37,12 +37,14 @@ function migrationFields(bytes, schema) {
 function parseGoogleMigration(text) {
   if (text.length > 16384) throw new Error('Migration URI is too long.');
   const uri = new URL(text.trim());
-  const data = uri.searchParams.getAll('data');
+  const data = new URLSearchParams(uri.search.replace(/\+/g, '%2B')).getAll('data');
   if (uri.protocol !== 'otpauth-migration:' || uri.host !== 'offline' || uri.username ||
       uri.password || uri.pathname || uri.hash || data.length !== 1 || !data[0]) {
     throw new Error('Use a Google Authenticator migration QR code or URI.');
   }
-  const bytes = Uint8Array.from(atob(data[0]), (char) => char.charCodeAt(0));
+  let bytes;
+  try { bytes = Uint8Array.from(atob(data[0].replace(/ /g, '+')), (char) => char.charCodeAt(0)); }
+  catch { throw new Error('Invalid migration QR data.'); }
   const fields = migrationFields(bytes, { 1: 2, 2: 0, 3: 0, 4: 0, 5: 0 });
   const batchSize = Number(fields.get(3)?.at(-1) ?? 1n);
   const batchIndex = Number(fields.get(4)?.at(-1) ?? 0n);

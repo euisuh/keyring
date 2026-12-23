@@ -20,7 +20,6 @@ function base32Decode(secret) {
       bytes.push((value >> bits) & 255);
     }
   }
-  if (value & ((1 << bits) - 1)) throw new Error('Not a valid base32 secret.');
   return Uint8Array.from(bytes);
 }
 
@@ -54,7 +53,9 @@ function parseOtpAuth(text) {
   }
   const seed = params.get('secret') || '';
   if (!isBase32(seed)) throw new Error('Not a valid base32 secret.');
-  const label = decodeURIComponent(uri.pathname.slice(1));
+  let label;
+  try { label = decodeURIComponent(uri.pathname.slice(1)); }
+  catch { throw new Error('Use a standard otpauth TOTP QR code or URI.'); }
   const declaredIssuer = params.get('issuer')?.trim();
   // A colon-containing issuer uses an account-only label. Encoded colons in that account stay literal.
   const separator = declaredIssuer?.includes(':') && !uri.pathname.includes(':') ? -1 : label.indexOf(':');

@@ -213,12 +213,12 @@ test('encrypted legacy export offers selective recovery when a seed is invalid',
   assert.deepEqual(await K.readExport(exported, base), { ...data, encrypted: true, selective: true, skipped: 1 });
 });
 
-test('password rotation preserves ciphertext when any stored record is invalid', async () => {
+test('unrecoverable record shapes preserve ciphertext and block password rotation', async () => {
   const base = await K.passwordKey(oldPassword);
   const params = await K.newVaultKey(base);
   for (const raw of [
     { ...data, accounts: [...data.accounts, { id: 'missing-seed' }] },
-    { ...data, backups: [{ ...data.backups[0], used: [2] }] },
+    { ...data, accounts: {} },
     { ...data, backups: [{ ...data.backups[0], codes: [Number.MAX_SAFE_INTEGER + 1] }] },
   ]) {
     const snapshot = JSON.stringify(await K.sealVault(raw, params));
@@ -231,4 +231,39 @@ test('password rotation preserves ciphertext when any stored record is invalid',
     });
     assert.equal(storage.getItem('kr_vault'), snapshot);
   }
+});
+
+
+test('read-only unlock skips invalid seeds and repairs indexes without rewriting ciphertext', async () => {
+  const params = await K.newVaultKey(await K.passwordKey(oldPassword));
+  const raw = {
+    accounts: [...data.accounts, { ...account, id: 'broken', seed: 'INVALID!' }],
+    backups: [{ ...data.backups[0], used: [0, 2] }],
+  };
+  const snapshot = JSON.stringify(await K.sealVault(raw, params));
+  const storage = fixture({ kr_vault: snapshot });
+  const session = await loadVaultSession(storage, oldPassword, { locks });
+  assert.equal(session.readOnly, true);
+  assert.equal(session.skipped, 1);
+  assert.equal(session.repaired, 1);
+  assert.deepEqual(session.data, { ...data, backups: [{ ...data.backups[0], used: [0] }] });
+  await assert.rejects(loadVaultSession(storage, newPassword, { oldPassword, confirmPassword: newPassword, locks }),
+    /original vault was preserved/);
+  assert.equal(storage.getItem('kr_vault'), snapshot);
+});
+
+test('legacy plaintext remains exportable when storage has no room for ciphertext', async () => {
+  const accounts = JSON.stringify(data.accounts);
+  const backups = JSON.stringify(data.backups);
+  const storage = fixture({ kr_accounts: accounts, kr_backups: backups });
+  storage.setItem = () => { throw new DOMException('Storage full', 'QuotaExceededError'); };
+  const session = await loadVaultSession(storage, oldPassword, { confirmPassword: oldPassword, locks });
+  assert.equal(session.readOnly, true);
+  assert.equal(session.saved, false);
+  assert.deepEqual(session.legacyRecords, { kr_accounts: accounts, kr_backups: backups });
+  const exported = await K.buildExport(session.data, session.params);
+  assert.deepEqual(await K.readExport(exported, session.base), { ...data, encrypted: true });
+  assert.equal(storage.getItem('kr_accounts'), accounts);
+  assert.equal(storage.getItem('kr_backups'), backups);
+  assert.equal(storage.getItem('kr_vault'), null);
 });

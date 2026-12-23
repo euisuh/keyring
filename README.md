@@ -20,7 +20,7 @@ Try the sample vault locally at `/keyring/?demo=1` after starting Keyring.
 - **Backup codes** — per-service recovery code sets with tap-to-copy and used-state tracking
 - **Import and export** — encrypted JSON backup and restore; older plaintext exports still import. Writable vault limits are 4 MiB, 500 accounts, 100 recovery-code sets, and 100 codes per set. Encrypted recovery supports selective import.
 - **Save recovery** — stale tabs cannot overwrite newer data. Failed saves can be retried or exported while unlocked. Auto-lock stores an encrypted draft when browser storage permits.
-- **Demo mode** — `?demo=1` loads sample accounts without touching the real vault
+- **Demo mode** — `?demo=1` shows a sample vault with editing and imports disabled
 - **Drag reorder** — HTML5 drag-and-drop to reorder accounts
 - **Tweaks panel** — live accent color, density, layout, and theme switching
 - **Installable web app** — responsive layout, home-screen icon, and offline vault access
@@ -64,15 +64,18 @@ through browser history requires another unlock.
 - To reset a vault, download its recovery file, then select that file and
   submit again with the new password and its confirmation. Keyring verifies the exact ciphertext
   and legacy salt before replacing the vault. Keep the file and original password.
-- Encrypted vaults up to an 8 MiB recovery envelope can open read-only when
-  they exceed normal write limits. Export the vault, open the encrypted file
-  through **Import vault**, and select a subset within the write limits.
-  Recovery can omit accounts with invalid legacy secrets and select individual
-  codes from oversized sets. Verified legacy plaintext is removed after an
-  encrypted replacement saves. Oversized legacy plaintext remains unprotected
-  until that replacement saves. If the stored vault is unreadable, download its
-  recovery file from the unlock screen. In a separate vault, use **Import vault**
-  with that file and the original password to recover any valid entries.
+- Encrypted vaults up to an 8 MiB recovery envelope can open read-only if
+  they exceed write limits or contain invalid legacy seeds or recovery-code
+  indexes. Keyring reports skipped accounts and ignored indexes. Download
+  an encrypted backup of the recovered entries or keep a copy of the original
+  ciphertext with **Download original vault**. To make an oversized vault
+  writable, open its export through **Import vault** and select a subset.
+- Legacy plaintext opens read-only if it exceeds write limits or browser
+  storage has insufficient room for the encrypted replacement. Export an
+  encrypted backup while the vault is open. The original data remains
+  plaintext until a replacement saves successfully.
+- If the stored vault is unreadable, download its recovery file from the
+  unlock screen to preserve the original encrypted data.
 - To rehearse recovery, choose **Verify backup** in the vault menu and select
   an encrypted Keyring backup. Enter its password if prompted. Keyring checks
   whether the backup opens and whether its ordered account and recovery records,
@@ -149,7 +152,7 @@ workflow builds the web image, smoke-tests its exact digest, and publishes it wh
 
 ### Live demo
 
-The Pages build opens an ephemeral sample vault. Preview it with
+The Pages build opens a sample-only vault with a persistent demo banner. Preview it with
 `npm run build -- --pages`, then run `python3 -m http.server 8080 -d dist`
 and visit `http://localhost:8080/keyring/`. Once the Pages workflow is on
 `main`, select **GitHub Actions** as the Pages source and run **Live demo**.
@@ -237,6 +240,8 @@ Compose health, redirect, and auth responses (200, 401, 429). [RFC 6238](https:/
 The [authenticator compatibility report](docs/interoperability.md) lists
 reproducible migration checks and links to synthetic fixtures. Run the offline
 corpus with `npm run test:interop` after installing dependencies.
+Build a standalone, dependency-free npm tarball with `npm run pack:interop`.
+It includes the shared parsers, synthetic fixtures, and conformance tests.
 
 The Playwright smoke test exercises unlock, one-click URI provisioning, reload,
 RFC-vector display and clipboard copy, import replacement, and auto-lock.

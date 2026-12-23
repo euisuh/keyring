@@ -4,6 +4,12 @@ Run `npm ci` followed by `npm run test:interop` from the
 repository root. The suite runs the following cases through Keyring's import and
 export functions without contacting external services.
 
+Run `npm run pack:interop` to build an installable Node 22+ package locally.
+The tarball's `npm test` runs the conformance suite against the packaged
+parsers. Its `keyring-authenticator-interop/corpus` export lists expected
+fields and fixed-time OTPs for implementations that want to run the same
+fixtures. The [kit README](../interop/README.md) documents the parser API.
+
 | Source fixture | Tested migration |
 | --- | --- |
 | [Aegis JSON, database version 4](../test/fixtures/interop/aegis.json) | Plaintext import, then encrypted Keyring export and reimport |
@@ -23,6 +29,8 @@ the batch and skips accounts already imported. [Migration payload schema](https:
 The tests also check unsupported settings, malformed TOTP records, migrations
 with no supported entries, and rejection of encrypted 2FAS input. The suite
 checks these synthetic schemas, portable provisioning URIs, and Keyring backups.
+It also checks nonzero unused Base32 bits, pasted migration URIs with a raw
+plus sign, and rejection of unknown 2FAS schema versions.
 
 To contribute a case, add a synthetic fixture under `test/fixtures/interop/`
 and record its source format, expected fields, and expected OTP at a fixed

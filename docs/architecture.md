@@ -37,11 +37,13 @@ same-origin Web Lock and compares the stored envelope with the tab's previous
 snapshot. Stale writes are refused. A failed save retains its draft for retry
 or export. The success message follows the storage write.
 
-Imports support Keyring exports and plaintext Aegis TOTP exports. The browser
+Imports support Keyring exports, plaintext Aegis and 2FAS backups, and Google Authenticator transfer URIs. The browser
 validates file size, record counts, Base32 secrets, TOTP parameters, used-code
 indexes, and IDs before offering to replace the vault. An encrypted export can
-use its original password. Oversized stored vaults can be opened for read-only
-recovery and encrypted export. Imports of oversized encrypted files offer
+use its original password. Oversized stored vaults and encrypted vaults with
+recoverable legacy record errors open read-only for encrypted export. Unlock
+preserves the stored ciphertext when invalid seeds are skipped or invalid
+used-code indexes are ignored. Imports of oversized encrypted files offer
 selection of a subset that fits the normal write limits.
 
 ## TOTP engine

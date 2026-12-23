@@ -1,0 +1,10 @@
+{
+  "backups": [
+    { "file": "aegis.json", "issuer": "Example", "account": "alice@example.test", "algorithm": "SHA256", "digits": 8, "period": 60, "time": 119, "code": "46119246" },
+    { "file": "2fas.json", "issuer": "Example", "account": "alice@example.test", "algorithm": "SHA256", "digits": 8, "period": 60, "time": 119, "code": "46119246" }
+  ],
+  "migration": [
+    { "issuer": "Example", "account": "alice@example.test", "algorithm": "SHA256", "digits": 8, "period": 30, "time": 59, "code": "46119246", "unsupported": 1 },
+    { "issuer": "Other", "account": "bob@example.test", "algorithm": "SHA1", "digits": 6, "period": 30, "time": 59, "code": "287082", "unsupported": 0 }
+  ]
+}

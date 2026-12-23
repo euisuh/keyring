@@ -21,12 +21,19 @@ function secondsLeft(period = PERIOD) { return period - (Math.floor(Date.now() /
 /* copySecret — copy, then clear the clipboard after 30s if it still holds the
    copied value. Silent when clipboard read is denied. Throws if the copy fails. */
 const CLIPBOARD_CLEAR_MS = 30000;
-let clipboardTimer, pendingClear, clearingClipboard;
+let clipboardTimer, pendingClear, clearingClipboard, clipboardLock = 0;
 const clipboardIsFocused = () => !document.hidden && document.hasFocus();
 
-async function clearCopiedSecret() {
+function clearCopiedSecret() {
+  clipboardLock++;
+  clearTimeout(clipboardTimer);
+  if (pendingClear) pendingClear.due = true;
+  return clearDueClipboard();
+}
+
+async function clearDueClipboard() {
   const copy = pendingClear;
-  if (!copy || clearingClipboard || !clipboardIsFocused()) return;
+  if (!copy?.due || clearingClipboard || !clipboardIsFocused()) return;
   clearingClipboard = true;
   try {
     const held = await navigator.clipboard.readText();
@@ -37,25 +44,28 @@ async function clearCopiedSecret() {
     if (clipboardIsFocused() && pendingClear === copy) pendingClear = null;
   } finally {
     clearingClipboard = false;
-    if (pendingClear && pendingClear !== copy) void clearCopiedSecret();
+    if (pendingClear && pendingClear !== copy) void clearDueClipboard();
   }
 }
 
-window.addEventListener('focus', clearCopiedSecret);
-document.addEventListener('visibilitychange', clearCopiedSecret);
+window.addEventListener('focus', clearDueClipboard);
+document.addEventListener('visibilitychange', clearDueClipboard);
 
 async function copySecret(text) {
+  const lock = clipboardLock;
   await navigator.clipboard.writeText(text);
   clearTimeout(clipboardTimer);
-  pendingClear = null;
+  const copy = { text, due: lock !== clipboardLock };
+  pendingClear = copy;
+  if (copy.due) { await clearDueClipboard(); return; }
   clipboardTimer = setTimeout(() => {
-    pendingClear = { text };
-    return clearCopiedSecret();
+    copy.due = true;
+    return clearDueClipboard();
   }, CLIPBOARD_CLEAR_MS);
 }
 function fmtCode(c) { const half = c.length / 2; return c.slice(0, half) + ' ' + c.slice(half); }
 
-/* useClock — shared tick. Returns global 30s step/left plus a stepFor(period)
+/* useClock — account-row tick. Returns global 30s step/left plus a stepFor(period)
    helper so per-account countdowns with different periods work correctly. */
 function useClock(active = true) {
   const [, force] = useState(0);
@@ -236,7 +246,7 @@ const SEED_BACKUP = [
 ];
 
 Object.assign(window, {
-  hashCode, realTotp, isBase32, nowStep, secondsLeft, fmtCode, copySecret, useClock, PERIOD,
+  hashCode, realTotp, isBase32, nowStep, secondsLeft, fmtCode, copySecret, clearCopiedSecret, useClock, PERIOD,
   Tile, Icon, I, Logo, Countdown, useToast, Toast, autoTone,
   TILE_PRESETS, SEED_ACCOUNTS, SEED_BACKUP,
 });

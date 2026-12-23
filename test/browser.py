@@ -30,6 +30,27 @@ class BrowserTest(unittest.TestCase):
         cls.addClassCleanup(cls.server.shutdown)
         cls.url = f"http://127.0.0.1:{cls.server.server_port}/keyring/"
 
+    def confirm(self, page, message=None):
+        dialog = page.get_by_role("dialog", name="Confirm vault action")
+        if message:
+            expect(dialog).to_contain_text(message)
+        dialog.get_by_role("button", name="Confirm", exact=True).click()
+
+    def test_auto_lock_dismisses_confirmation_without_replacing_vault(self):
+        with sync_playwright() as playwright:
+            page = self.open_context(playwright).new_page()
+            page.clock.install()
+            page.goto(self.url)
+            self.unlock(page)
+            before = page.evaluate("localStorage.kr_vault")
+            self.import_file(page, b'{"version":1,"accounts":[]}')
+            confirmation = page.get_by_role("dialog", name="Confirm vault action")
+            expect(confirmation).to_contain_text("This replaces your current vault")
+            page.clock.fast_forward(300_001)
+            expect(page.get_by_role("heading", name="Unlock Keyring")).to_be_visible()
+            expect(confirmation).to_have_count(0)
+            self.assertEqual(page.evaluate("localStorage.kr_vault"), before)
+
     def test_unlock_add_reload_copy_import_and_idle_lock(self):
         with sync_playwright() as playwright:
             # Use full Chromium for real tab activation in the clipboard test.
@@ -79,11 +100,11 @@ class BrowserTest(unittest.TestCase):
             cdp.detach()
             other.close()
 
-            page.once("dialog", lambda dialog: dialog.accept())
             page.locator('input[type="file"]').set_input_files({
                 "name": "replacement.json", "mimeType": "application/json",
                 "buffer": b'{"version":1,"accounts":[]}',
             })
+            self.confirm(page)
             expect(code).to_have_count(0)
             expect(page.get_by_role("status")).to_have_count(0)
             page.clock.fast_forward(300_001)
@@ -143,8 +164,8 @@ class BrowserTest(unittest.TestCase):
             self.unlock(second)
             expect(second.get_by_text("First", exact=True)).to_be_visible()
             expect(second.get_by_text("Second", exact=True)).to_have_count(0)
-            second.once("dialog", lambda dialog: dialog.accept())
             second.get_by_role("button", name="Restore draft").click()
+            self.confirm(second)
             expect(second.get_by_text("Second", exact=True)).to_be_visible()
             expect(second.get_by_role("button", name="Restore draft")).to_have_count(0)
 
@@ -204,8 +225,8 @@ class BrowserTest(unittest.TestCase):
             page.get_by_role("button", name="Unlock export").click()
             expect(page.get_by_role("alert")).to_contain_text("Could not open the export")
             page.get_by_label("Export password").fill("fixture-password")
-            page.once("dialog", lambda dialog: dialog.accept())
             page.get_by_role("button", name="Unlock export").click()
+            self.confirm(page)
             expect(page.get_by_text("Imported 1 accounts")).to_be_visible()
 
     def test_reset_requires_verified_download(self):
@@ -287,19 +308,15 @@ class BrowserTest(unittest.TestCase):
                 page.get_by_title("Add account").click()
                 page.get_by_placeholder("JBSW Y3DP EHPK 3PXP").fill(uri)
 
-                def accept(dialog):
-                    self.assertIn(confirmation, dialog.message)
-                    dialog.accept()
-
-                page.once("dialog", accept)
                 page.get_by_role("button", name="Add to vault").click()
+                self.confirm(page, confirmation)
                 expect(page.get_by_text(message, exact=True)).to_be_visible()
             page.reload()
             self.unlock(page)
             expect(page.get_by_text("Example", exact=True)).to_have_count(1)
             expect(page.get_by_text("Other", exact=True)).to_have_count(1)
 
-    def test_unreadable_legacy_download_can_be_selectively_imported(self):
+    def test_partial_legacy_vault_can_open_and_original_can_be_selectively_imported(self):
         with sync_playwright() as playwright:
             page = self.open_context(playwright).new_page()
             page.goto(self.url)
@@ -320,9 +337,10 @@ class BrowserTest(unittest.TestCase):
             }""")
             page.reload()
             self.submit(page, "fixture-password")
-            expect(page.get_by_role("alert")).to_contain_text("Vault contains invalid records")
+            expect(page.get_by_role("status")).to_contain_text("1 accounts with invalid secrets were skipped")
+            expect(page.get_by_text("Recovered", exact=True)).to_be_visible()
             with page.expect_download() as recovery:
-                page.get_by_role("button", name="Download unreadable vault").click()
+                page.get_by_role("button", name="Download original vault").click()
             payload = recovery.value.path().read_bytes()
             self.assertEqual(json.loads(payload), {
                 "format": "keyring-local-recovery", "version": 1, "vault": original, "salt": salt,
@@ -335,9 +353,37 @@ class BrowserTest(unittest.TestCase):
             dialog = destination.get_by_role("dialog", name="Selective recovery")
             expect(dialog).to_contain_text("1 accounts with invalid secrets were skipped")
             dialog.get_by_label("Recovered —").check()
-            destination.once("dialog", lambda confirmation: confirmation.accept())
             dialog.get_by_role("button", name="Import selected entries").click()
+            self.confirm(destination)
             expect(destination.get_by_text("Recovered", exact=True)).to_be_visible()
+
+    def test_oversized_open_vault_paginates_accounts_and_recovery_codes(self):
+        with sync_playwright() as playwright:
+            page = self.open_context(playwright).new_page()
+            page.goto(self.url)
+            page.evaluate("""async () => {
+                const params = await newVaultKey(await passwordKey('fixture-password'));
+                const data = {
+                    accounts: Array.from({ length: 26 }, (_, i) => ({
+                        id: String(i), issuer: 'Example ' + i, seed: 'JBSWY3DPEHPK3PXP',
+                    })),
+                    backups: [{ id: 'backup', issuer: 'Recovery set',
+                        codes: Array.from({ length: 101 }, (_, i) => 'code-' + i), used: [25] }],
+                };
+                localStorage.kr_vault = JSON.stringify(await sealVault(data, params));
+            }""")
+            page.reload()
+            self.unlock(page)
+            expect(page.get_by_role("status")).to_contain_text("read-only mode")
+            expect(page.locator(".acc-row")).to_have_count(25)
+            page.get_by_role("group", name="Accounts pages").get_by_role("button", name="Next page").click()
+            expect(page.get_by_text("Example 25", exact=True)).to_be_visible()
+            expect(page.locator(".acc-row")).to_have_count(1)
+            page.locator("button").filter(has_text="Backup codes").click()
+            expect(page.get_by_role("button", name="code-24", exact=True)).to_be_visible()
+            expect(page.get_by_role("button", name="code-25", exact=True)).to_have_count(0)
+            page.get_by_role("group", name="Recovery set recovery codes pages").get_by_role("button", name="Next page").click()
+            expect(page.get_by_role("button", name="code-25", exact=True)).to_be_disabled()
 
     def test_oversized_export_can_restore_selected_accounts(self):
         with sync_playwright() as playwright:
@@ -370,8 +416,8 @@ class BrowserTest(unittest.TestCase):
             for _ in range(4):
                 codes.get_by_role("button", name="Next page").click()
             dialog.get_by_label("code-100 (used)", exact=True).check()
-            page.once("dialog", lambda confirmation: confirmation.accept())
             dialog.get_by_role("button", name="Import selected entries").click()
+            self.confirm(page)
             expect(dialog).to_have_count(0)
             expect(page.get_by_text("Recovery 500", exact=True)).to_be_visible()
             expect(page.get_by_text("Recovery 0", exact=True)).to_have_count(0)
@@ -509,10 +555,16 @@ class BrowserTest(unittest.TestCase):
                     page = context.new_page()
                     page.goto(url)
                     expect(page.get_by_title("Add account")).to_be_visible()
+                    expect(page.get_by_title("Add account")).to_be_disabled()
+                    expect(page.get_by_role("status")).to_contain_text("Demo vault uses sample data only")
+                    expect(page.locator('input[type="file"]')).to_have_count(0)
                     expect(page.get_by_role("heading", name="Unlock Keyring")).to_have_count(0)
                     page.locator("header").get_by_role("button", name="G", exact=True).click()
                     page.get_by_role("button", name="Restart demo").click()
                     expect(page.get_by_title("Add account")).to_be_visible()
+                    expect(page.get_by_title("Add account")).to_be_disabled()
+                    expect(page.get_by_role("status")).to_contain_text("Demo vault uses sample data only")
+                    expect(page.locator('input[type="file"]')).to_have_count(0)
                     expect(page.get_by_role("heading", name="Unlock Keyring")).to_have_count(0)
                     page.evaluate("navigator.serviceWorker.ready.then(() => true)")
                     page.reload()

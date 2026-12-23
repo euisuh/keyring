@@ -76,3 +76,26 @@ test('clipboard clear waits for focus and checks clipboard contents again', asyn
   assert.equal(reads, 1);
   assert.equal(held, '');
 });
+
+test('forced clear runs immediately and also handles a copy finishing after lock', async () => {
+  let held, finish, deferred = false;
+  const { lib, listeners } = loadLib({ clipboard: {
+    writeText: async (value) => {
+      if (deferred && value) await new Promise((resolve) => { finish = resolve; });
+      held = value;
+    },
+    readText: async () => held,
+  } });
+  await lib.copySecret('recovery code');
+  await listeners.focus();
+  assert.equal(held, 'recovery code');
+  await lib.clearCopiedSecret();
+  assert.equal(held, '');
+
+  deferred = true;
+  const copying = lib.copySecret('next code');
+  await lib.clearCopiedSecret();
+  finish();
+  await copying;
+  assert.equal(held, '');
+});

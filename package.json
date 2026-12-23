@@ -4,7 +4,8 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "test": "node --test test/*.test.js",
-    "test:interop": "node --test test/totp.test.js test/vault-crypto.test.js test/migration.test.js test/cli.test.js"
+    "test:interop": "node --test test/totp.test.js test/vault-crypto.test.js test/migration.test.js test/cli.test.js",
+    "pack:interop": "node scripts/pack-interop.mjs"
   },
   "devDependencies": {
     "esbuild": "0.25.10",

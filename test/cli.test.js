@@ -5,7 +5,7 @@ const { mkdtemp, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const K = require('../public/keyring-crypto.jsx');
-const { parseOtpAuth } = require('../public/keyring-totp.js');
+const { base32Decode, buildOtpAuth, parseOtpAuth } = require('../public/keyring-totp.js');
 
 test('CLI reads an encrypted backup and exports portable TOTP settings', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'keyring-cli-'));
@@ -54,4 +54,14 @@ test('CLI exports colon-containing issuers and requires IDs for ambiguous names'
   assert.equal(ambiguous.status, 1);
   assert.equal(ambiguous.stdout, '');
   assert.match(ambiguous.stderr, /Several accounts match/);
+});
+
+test('portable URI export preserves exact seed bytes and TOTP settings', () => {
+  const account = {
+    issuer: 'Example: Team', account: 'alice:work', seed: 'jbswy3dpehpk3pxpab======',
+    algorithm: 'SHA256', digits: 8, period: 60,
+  };
+  const parsed = parseOtpAuth(buildOtpAuth(account));
+  assert.deepEqual({ ...parsed, seed: base32Decode(parsed.seed) },
+    { ...account, seed: base32Decode(account.seed) });
 });

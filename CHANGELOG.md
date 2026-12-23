@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Open recoverable vaults read-only when legacy records are invalid or plaintext
+  migration runs out of browser storage.
+- Dismiss confirmations on lock, attempt clipboard clearing immediately on
+  lock, and paginate account and recovery views.
+- Restrict demo vaults to sample data and display a persistent notice.
+- Package the authenticator parsers and a synthetic conformance corpus for npm.
+- Accept non-canonical Base32 pad bits and raw plus signs in Google transfer URIs.
+
 - Import Google Authenticator transfer QR codes locally and check migration
   fixtures with `npm run test:interop`.
 - Download unreadable vaults in the importable recovery format.

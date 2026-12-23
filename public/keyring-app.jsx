@@ -95,7 +95,14 @@ function App() {
   const [verification, setVerification] = React.useState('');
   const [importRetry, setImportRetry] = React.useState(null);
   const [toast, showToast] = useToast();
-  const { step, left, stepFor, leftFor } = useClock(!!user);
+  const [confirmation, setConfirmation] = React.useState(null);
+  const [recovery, setRecovery] = React.useState(null);
+  const confirm = (message, run) => {
+    const session = active.current;
+    if (session) setConfirmation({ message, run: () => {
+      if (active.current === session) run();
+    } });
+  };
 
   const handleLogin = async (email, pw, options) => {
     const result = await loadVaultSession(localStorage, pw, options);
@@ -117,6 +124,7 @@ function App() {
     setAccounts(result.data.accounts);
     setBackups(result.data.backups);
     setReadOnly(result.readOnly);
+    setRecovery(result.readOnly ? { skipped: result.skipped, repaired: result.repaired, salt: result.salt } : null);
     try {
       const savedDrafts = JSON.parse(localStorage.getItem('kr_vault_draft') || '[]');
       if (Array.isArray(savedDrafts)) setDrafts(savedDrafts.filter((item) => typeof item === 'string' && item.startsWith('{')));
@@ -166,6 +174,7 @@ function App() {
       void requestPersistence();
       pending.current = null;
       setReadOnly(false);
+      setRecovery(null);
       setSaveStatus('');
       if (draft.recovered) {
         try { await updateDrafts((items) => items.filter((item) => item !== draft.recovered)); }
@@ -183,7 +192,7 @@ function App() {
   };
 
   const changeVault = (data, message, { replace = false, recovered } = {}) => {
-    if (!KR_DEMO && !vaultParams.current) return false;
+    if (KR_DEMO || !vaultParams.current) return false;
     if (readOnly && !replace) { showToast('Export this read-only vault before making changes'); return false; }
     if (pending.current) { showToast('Resolve the pending save first'); return false; }
     try { data = sanitizeVault(data); }
@@ -192,12 +201,8 @@ function App() {
     setVerification('');
     setAccounts(data.accounts);
     setBackups(data.backups);
-    if (KR_DEMO) {
-      if (message) showToast(message);
-    } else {
-      pending.current = { data, message, recovered };
-      void persist();
-    }
+    pending.current = { data, message, recovered };
+    void persist();
     return true;
   };
 
@@ -213,14 +218,17 @@ function App() {
     else write();
   };
 
-  const handleSignOut = (automatic = false) => {
+  const handleSignOut = (automatic = false, discard = false) => {
     if (KR_DEMO) {
       void clearCopiedSecret();
       location.replace(KR_DEMO_ONLY ? location.pathname + '?demo=1' : location.pathname);
       return true;
     }
     const draft = pending.current;
-    if (draft && automatic !== true && !window.confirm('Lock and discard unsaved changes?')) return false;
+    if (draft && automatic !== true && !discard) {
+      confirm('Lock and discard unsaved changes?', () => handleSignOut(false, true));
+      return;
+    }
     void clearCopiedSecret();
     if (automatic === true && draft && !draft.recovered) {
       const params = vaultParams.current;
@@ -244,6 +252,8 @@ function App() {
       setImportRetry(null);
       setVerification('');
       setSelection(null);
+      setConfirmation(null);
+      setRecovery(null);
       setDrafts([]);
       setQuery('');
       setTab('auth');
@@ -329,13 +339,13 @@ function App() {
     if (active.current !== unlock) return;
     setImportRetry(null);
     if (verify) {
-      const { accounts, backups, encrypted, skipped } = imported;
+      const { accounts, backups, encrypted, skipped, repaired } = imported;
       if (!encrypted) {
         setVerification('Choose an encrypted Keyring backup to verify.');
         return;
       }
       const current = sanitizeVault(latestVault.current, false);
-      const matches = !skipped && JSON.stringify({ accounts, backups }) === JSON.stringify(current);
+      const matches = !skipped && !repaired && JSON.stringify({ accounts, backups }) === JSON.stringify(current);
       if (matches && !pending.current && !stale && !KR_DEMO) {
         const snapshot = vaultLoaded.current;
         try {
@@ -360,9 +370,9 @@ function App() {
     const { accounts: accs, backups: bkps, encrypted, unsupported } = imported;
     const note = (encrypted ? '' : ' This file is unencrypted; delete it after importing.') +
       (unsupported ? ` ${unsupported} non-TOTP entries (HOTP, Steam) will be skipped.` : '');
-    if (window.confirm(`Import ${accs.length} accounts? This replaces your current vault.${note}`)) {
+    confirm(`Import ${accs.length} accounts? This replaces your current vault.${note}`, () => {
       changeVault({ accounts: accs, backups: bkps }, `Imported ${accs.length} accounts`, { replace: true });
-    }
+    });
   };
 
   const handleImportFile = async (event) => {
@@ -399,9 +409,9 @@ function App() {
   const toggleFav = (id) => updateAccounts(accounts.map((x) => x.id === id ? { ...x, fav: !x.fav } : x));
   const delAcc = (id) => {
     const account = accounts.find((entry) => entry.id === id);
-    if (account && window.confirm(`Remove ${account.issuer}? Its secret will be deleted from this vault.`)) {
+    if (account) confirm(`Remove ${account.issuer}? Its secret will be deleted from this vault.`, () => {
       updateAccounts(accounts.filter((entry) => entry.id !== id), 'Account removed');
-    }
+    });
   };
   const addAcc = (acc) => { if (updateAccounts([acc, ...accounts], `${acc.issuer} added`)) setAdding(false); };
   const addMigratedAccounts = (entries) => {
@@ -515,9 +525,9 @@ function App() {
     const session = active.current;
     try {
       const { data } = await openVault(draft, baseKey.current);
-      if (active.current === session && window.confirm('Replace the current vault with this unsaved draft?')) {
+      if (active.current === session) confirm('Replace the current vault with this unsaved draft?', () => {
         changeVault(data, 'Draft restored', { replace: true, recovered: draft });
-      }
+      });
     } catch {
       if (active.current === session) showToast('Could not unlock this draft with the current vault password');
     }
@@ -567,12 +577,13 @@ function App() {
 
   const gridStyle = { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(380px, 1fr))', columnGap: 24, rowGap: compact ? 2 : 4, alignContent: 'start' };
   const colStyle = { display: 'flex', flexDirection: 'column', gap: compact ? 1 : 2 };
-  const rows = list.map((acc) => (
-    <AccountRow key={acc.id} acc={acc}
+  const lockedEdits = readOnly || KR_DEMO;
+  const renderAccount = (acc) => (
+    <ClockedAccountRow key={acc.id} acc={acc}
       compact={compact} onCopy={copyCode} onCopyError={() => showToast('Clipboard unavailable')} onFav={toggleFav} onEdit={setEditing} onDelete={delAcc}
       dragHandlers={dragHandlers} dragging={dragId.current === acc.id} dropTarget={overId === acc.id && dragId.current !== acc.id}
-      stepFor={stepFor} leftFor={leftFor} />
-  ));
+      lockedEdits={lockedEdits} />
+  );
 
   return (
     <div className="app" style={full ? {
@@ -584,7 +595,7 @@ function App() {
         <span style={{ fontSize: full ? 20 : 18, fontWeight: 800, letterSpacing: '.01em' }}>Keyring</span>
         <div style={{ flex: 1 }} />
         {themeBtn}
-        <button disabled={readOnly} onClick={() => tab === 'backup' ? setAddingBackup(true) : setAdding(true)} title={tab === 'backup' ? 'Add backup codes' : 'Add account'} style={{
+        <button disabled={lockedEdits} onClick={() => tab === 'backup' ? setAddingBackup(true) : setAdding(true)} title={tab === 'backup' ? 'Add backup codes' : 'Add account'} style={{
           width: iconBtnSize, height: iconBtnSize, border: 'none', borderRadius: 7, background: 'var(--accent)',
           color: 'var(--bg)', display: 'grid', placeItems: 'center',
         }}>
@@ -597,11 +608,17 @@ function App() {
             importRef.current?.click();
           }} />
       </header>
-      <input ref={importRef} type="file" accept=".json" style={{ display: 'none' }} onChange={handleImportFile} />
+      {!KR_DEMO && <input ref={importRef} type="file" accept=".json" style={{ display: 'none' }} onChange={handleImportFile} />}
 
+      {KR_DEMO && <div role="status" style={{ padding: '8px 18px' }}>Demo vault uses sample data only. Use your own vault for real secrets.</div>}
       {(saveStatus || stale || readOnly) && <div role="status" style={{ padding: '8px 18px' }}>
         {readOnly && legacyRecords.current && 'Legacy data is still plaintext. Password protection starts after a smaller vault is saved.'}{' '}
-        {readOnly && 'This vault exceeds current limits. Export is available in read-only mode.'} {saveStatus} {stale && 'Vault changed in another tab.'}{' '}
+        {readOnly && 'Vault opened in read-only mode. Export is available.'}
+        {recovery?.skipped > 0 && <span> {recovery.skipped} accounts with invalid secrets were skipped.</span>}
+        {recovery?.repaired > 0 && <span> {recovery.repaired} invalid recovery-code indexes were ignored.</span>}
+        {recovery && vaultLoaded.current && <button onClick={() => downloadVault(JSON.stringify({
+          format: 'keyring-local-recovery', version: 1, vault: vaultLoaded.current, salt: recovery.salt,
+        }), 'keyring-recovery')}>Download original vault</button>} {saveStatus} {stale && 'Vault changed in another tab.'}{' '}
         {saveStatus.startsWith('Unsaved') && !stale && <button onClick={persist}>Retry save</button>}{' '}
         {saveStatus.startsWith('Unsaved') && <button onClick={exportVault}>Export unsaved vault</button>}{' '}
         {stale && <button onClick={handleSignOut}>Lock and reopen vault</button>}
@@ -633,16 +650,15 @@ function App() {
       {/* list */}
       <div className="scroll" style={{ flex: 1, padding: full ? `${tab === 'auth' ? 10 : 16}px ${padX}px 36px` : (tab === 'auth' ? '6px 12px 18px' : '10px 18px 18px') }}>
         {tab === 'auth' ? (
-          list.length ? <div style={full ? gridStyle : colStyle}>{rows}</div> : <Empty query={query} />
+          list.length ? <PagedItems items={list} label="Accounts" style={full ? gridStyle : colStyle} render={renderAccount} /> : <Empty query={query} />
         ) : (
           <>
-            <div style={full
+            <PagedItems items={backups} label="Backup codes" style={full
               ? { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(360px, 1fr))', gap: 16, alignContent: 'start' }
-              : { display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {backups.map((b) => <BackupCard key={b.id} b={b} onCopyError={() => { if (KR_DEMO || active.current) showToast('Clipboard unavailable'); }} onToggleUsed={toggleUsed} />)}
-            </div>
+              : { display: 'flex', flexDirection: 'column', gap: 10 }}
+              render={(b) => <BackupCard key={b.id} b={b} onCopyError={() => { if (KR_DEMO || active.current) showToast('Clipboard unavailable'); }} onToggleUsed={lockedEdits ? null : toggleUsed} />} />
             <p style={{ fontSize: 12, color: 'var(--text-3)', textAlign: 'center', lineHeight: 1.5, margin: `${full ? 20 : 12}px 0 0` }}>
-              Recovery codes are single‑use. Tap one to copy it and mark it used.
+              Recovery codes are single‑use. {lockedEdits ? 'Tap an unused code to copy it.' : 'Tap one to copy it and mark it used.'}
             </p>
           </>
         )}
@@ -656,10 +672,10 @@ function App() {
             format: 'keyring-local-recovery', version: 1, vault: draft, salt: null,
           }), 'keyring-draft')}>Export draft</button>{' '}
           <button onClick={() => {
-            if (window.confirm('Discard this encrypted draft?')) {
+            confirm('Discard this encrypted draft?', () => {
               void updateDrafts((items) => items.filter((item) => item !== draft))
                 .catch(() => showToast('Could not discard the draft'));
-            }
+            });
           }}>Discard draft</button>
         </div>)}
       </div>}
@@ -684,11 +700,13 @@ function App() {
           showToast('Select at least one entry to recover');
           return;
         }
-        if (window.confirm('Replace the current vault with the selected entries?') &&
-            changeVault(data, 'Selected entries imported', { replace: true })) setSelection(null);
+        confirm('Replace the current vault with the selected entries?', () => {
+          if (changeVault(data, 'Selected entries imported', { replace: true })) setSelection(null);
+        });
       }}>
         <p>Select entries to recover within the writable vault limits.</p>
         {selection.skipped > 0 && <p>{selection.skipped} accounts with invalid secrets were skipped. Keep the original backup.</p>}
+        {selection.repaired > 0 && <p>{selection.repaired} invalid recovery-code indexes were ignored.</p>}
         <RecoveryChoices selection={selection} selected={selected} />
         <button>Import selected entries</button>{' '}
         <button type="button" onClick={() => setSelection(null)}>Cancel</button>
@@ -705,9 +723,10 @@ function App() {
         <button type="button" onClick={() => setImportRetry(null)}>Cancel</button>
         {importRetry.error && <div role="alert">{importRetry.error}</div>}
       </form>}
-      {adding && <AddModal onClose={() => setAdding(false)} onSave={addAcc} onMigration={addMigratedAccounts} />}
+      {adding && <AddModal onConfirm={confirm} onClose={() => setAdding(false)} onSave={addAcc} onMigration={addMigratedAccounts} />}
       {addingBackup && <AddBackupModal onClose={() => setAddingBackup(false)} onSave={addBk} />}
       {editing && <AddModal onClose={() => setEditing(null)} onSave={saveAcc} initial={editing} />}
+      {confirmation && <VaultConfirmation confirmation={confirmation} onClose={() => setConfirmation(null)} />}
       <Toast toast={toast} />
       {panel}
 
@@ -719,21 +738,42 @@ function App() {
   );
 }
 
+function VaultConfirmation({ confirmation, onClose }) {
+  const dialog = React.useRef(null);
+  React.useLayoutEffect(() => {
+    const node = dialog.current;
+    node.showModal();
+    return () => node.close();
+  }, []);
+  return <dialog ref={dialog} aria-label="Confirm vault action" onClose={onClose}
+    style={{ maxWidth: 'min(420px, 90vw)', background: 'var(--surface)', color: 'var(--text)', border: '1px solid var(--border)', padding: 18 }}>
+    <p>{confirmation.message}</p>
+    <button autoFocus onClick={onClose}>Cancel</button>{' '}
+    <button onClick={() => { onClose(); confirmation.run(); }}>Confirm</button>
+  </dialog>;
+}
+
 function RecoveryPages({ items, label, render }) {
+  return <fieldset aria-label={label}>
+    <legend>{label}</legend>
+    <PagedItems items={items} label={label} render={render} />
+  </fieldset>;
+}
+
+function PagedItems({ items, label, render, style }) {
   const [page, setPage] = React.useState(0);
   const size = 25;
   const pages = Math.ceil(items.length / size);
   const current = Math.min(page, Math.max(0, pages - 1));
   const start = current * size;
-  return <fieldset aria-label={label}>
-    <legend>{label}</legend>
-    {items.slice(start, start + size).map((item, index) => render(item, start + index))}
-    {pages > 1 && <div>
+  return <>
+    <div style={style}>{items.slice(start, start + size).map((item, index) => render(item, start + index))}</div>
+    {pages > 1 && <div role="group" aria-label={`${label} pages`}>
       <button type="button" disabled={!current} onClick={() => setPage(current - 1)}>Previous page</button>{' '}
       {current + 1} of {pages}{' '}
       <button type="button" disabled={current + 1 === pages} onClick={() => setPage(current + 1)}>Next page</button>
     </div>}
-  </fieldset>;
+  </>;
 }
 
 const RecoveryChoices = React.memo(function RecoveryChoices({ selection, selected }) {

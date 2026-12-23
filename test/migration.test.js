@@ -35,3 +35,15 @@ test('Google Authenticator migration rejects truncated, malformed and unsupporte
     wrap([10, 2, 48, 1, 16, 1]), wrap([10, 2, 48, 2, 16, 1]),
   ]) assert.throws(() => parseGoogleMigration(uri));
 });
+
+test('Google Authenticator migration accepts pasted plus signs without corrupting data', () => {
+  const bytes = [...Buffer.from(new URL(uris[0]).searchParams.get('data'), 'base64')];
+  bytes.push(50, 3, 0xfb, 0xff, 0xff); // Unknown length-delimited protobuf field.
+  const base64 = Buffer.from(bytes).toString('base64');
+  assert.match(base64, /\+/);
+  const prefix = 'otpauth-migration://offline?data=';
+  const expected = parseGoogleMigration(uris[0]);
+  for (const data of [base64, encodeURIComponent(base64), base64.replace(/\+/g, ' ')]) {
+    assert.deepEqual(parseGoogleMigration(prefix + data + '&source=fixture'), expected);
+  }
+});
