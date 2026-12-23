@@ -56,7 +56,8 @@ class BrowserTest(unittest.TestCase):
             # Use full Chromium for real tab activation in the clipboard test.
             channel = os.getenv("KEYRING_TEST_BROWSER") or "chromium"
             browser = playwright.chromium.launch(channel=channel)
-            page = browser.new_page(permissions=["clipboard-read", "clipboard-write"], accept_downloads=True)
+            context = browser.new_context(permissions=["clipboard-read", "clipboard-write"], accept_downloads=True)
+            page = context.new_page()
             page.clock.install(time=0)
             # Playwright's Python clock takes Unix seconds for absolute times.
             page.clock.pause_at(59)
@@ -87,10 +88,10 @@ class BrowserTest(unittest.TestCase):
             code.click()
             self.assertEqual(page.evaluate("navigator.clipboard.readText()"), "94287082")
 
-            other = page.context.new_page()
+            other = context.new_page()
             other.goto(self.url)
             other.bring_to_front()
-            cdp = page.context.new_cdp_session(page)
+            cdp = context.new_cdp_session(page)
             cdp.send("Emulation.setFocusEmulationEnabled", {"enabled": False})
             page.wait_for_function("!document.hasFocus()")
             page.clock.fast_forward(30_001)
