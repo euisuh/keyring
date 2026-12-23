@@ -37,11 +37,13 @@ same-origin Web Lock and compares the stored envelope with the tab's previous
 snapshot. Stale writes are refused. A failed save retains its draft for retry
 or export. The success message follows the storage write.
 
-Imports support Keyring exports and plaintext Aegis TOTP exports. The browser
+Imports support Keyring exports, plaintext Aegis and 2FAS backups, and Google Authenticator transfer URIs. The browser
 validates file size, record counts, Base32 secrets, TOTP parameters, used-code
 indexes, and IDs before offering to replace the vault. An encrypted export can
-use its original password. Oversized stored vaults can be opened for read-only
-recovery and encrypted export. Imports of oversized encrypted files offer
+use its original password. Oversized stored vaults and encrypted vaults with
+recoverable legacy record errors open read-only for encrypted export. Unlock
+preserves the stored ciphertext when invalid seeds are skipped or invalid
+used-code indexes are ignored. Imports of oversized encrypted files offer
 selection of a subset that fits the normal write limits.
 
 ## TOTP engine
@@ -95,5 +97,14 @@ interface Vault {
 | `keyring-screens.jsx` | `AccountRow` (live code display + tap-to-copy), `BackupCard`, `AddModal`, `AddBackupModal` |
 | `credential-app.jsx` | Redirects legacy credential URLs |
 | `tweaks-panel.jsx` | Floating tweaks panel — `useTweaks` hook, `TweakRadio`, `TweakColor`, drag to reposition |
-| `auth/app.py` | Flask: credential verification at `POST /keyring/api/auth`, health check at `GET /keyring/api/health` |
+| `auth/app.py` | Optional Flask service (Compose profile `legacy-auth`): credential verification at `POST /keyring/api/auth`, health check at `GET /keyring/api/health` |
 | `nginx.conf` | Route `/credential` + `/keyring/`, proxy `/keyring/api/` to auth container, cache static assets |
+
+### Backup verification
+
+**Verify backup** uses the encrypted import reader and password fallback to
+compare decrypted account and recovery records with the current session.
+Comparison includes record order and used recovery-code indexes. A backup
+with skipped accounts reports a difference. A match records a timestamp and
+the fingerprint of the saved ciphertext in `kr_last_verified_backup`. Verification
+leaves the saved vault unchanged. Downloads leave the marker untouched.

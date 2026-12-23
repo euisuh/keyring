@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "header": {
+    "slots": null,
+    "params": null
+  },
+  "db": {
+    "version": 4,
+    "entries": [
+      {
+        "type": "totp",
+        "uuid": "11111111-1111-4111-8111-111111111111",
+        "name": "alice@example.test",
+        "issuer": "Example",
+        "favorite": false,
+        "info": {
+          "secret": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA",
+          "algo": "SHA256",
+          "digits": 8,
+          "period": 60
+        }
+      }
+    ]
+  }
+}

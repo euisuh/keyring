@@ -2,8 +2,13 @@
 const { useState: uS, useEffect: uE, useRef: uR, useMemo: uM } = React;
 
 /* ═══════════════════════════ ACCOUNT ROW ═══════════════════════════ */
+function ClockedAccountRow(props) {
+  const { stepFor, leftFor } = useClock();
+  return <AccountRow {...props} stepFor={stepFor} leftFor={leftFor} />;
+}
+
 function AccountRow({ acc, compact, onCopy, onFav, onEdit, onDelete,
-  dragHandlers, dragging, dropTarget, stepFor, leftFor, onCopyError }) {
+  dragHandlers, dragging, dropTarget, stepFor, leftFor, onCopyError, lockedEdits }) {
   const period = acc.period || 30;
   const step = stepFor(period);
   const left = leftFor(period);
@@ -31,7 +36,7 @@ function AccountRow({ acc, compact, onCopy, onFav, onEdit, onDelete,
 
   const tap = async () => {
     if (!code || stepFor(period) !== step) return;
-    try { await navigator.clipboard.writeText(code); }
+    try { await copySecret(code); }
     catch { onCopyError(); return; }
     setFlash(true); setTimeout(() => setFlash(false), 320);
     onCopy(acc.issuer, code);
@@ -39,7 +44,7 @@ function AccountRow({ acc, compact, onCopy, onFav, onEdit, onDelete,
 
   return (
     <div
-      draggable
+      draggable={!lockedEdits}
       onDragStart={(e) => dragHandlers.start(e, acc.id)}
       onDragOver={(e) => dragHandlers.over(e, acc.id)}
       onDrop={(e) => dragHandlers.drop(e, acc.id)}
@@ -80,11 +85,11 @@ function AccountRow({ acc, compact, onCopy, onFav, onEdit, onDelete,
       </button>
 
       {/* row menu */}
-      <RowMenu acc={acc} compact={compact} onFav={onFav} onCopy={tap} onEdit={onEdit} onDelete={onDelete} />
+      <RowMenu lockedEdits={lockedEdits} acc={acc} compact={compact} onFav={onFav} onCopy={tap} onEdit={onEdit} onDelete={onDelete} />
     </div>
   );
 }
-function RowMenu({ acc, compact, onFav, onCopy, onEdit, onDelete }) {
+function RowMenu({ lockedEdits, acc, compact, onFav, onCopy, onEdit, onDelete }) {
   const [open, setOpen] = uS(false);
   const ref = uR(null);
   uE(() => {
@@ -122,9 +127,11 @@ function RowMenu({ acc, compact, onFav, onCopy, onEdit, onDelete }) {
           zIndex: 130, padding: 6,
         }}>
           {item(I.copy, 'Copy code', onCopy)}
-          {item(I.key, 'Edit secret', () => onEdit(acc))}
-          {item(I.star, acc.fav ? 'Unfavorite' : 'Favorite', () => onFav(acc.id), false, acc.fav)}
-          {item(I.trash, 'Remove account', () => onDelete(acc.id), true)}
+          {!lockedEdits && <>
+            {item(I.key, 'Edit secret', () => onEdit(acc))}
+            {item(I.star, acc.fav ? 'Unfavorite' : 'Favorite', () => onFav(acc.id), false, acc.fav)}
+            {item(I.trash, 'Remove account', () => onDelete(acc.id), true)}
+          </>}
         </div>
       )}
     </div>
@@ -134,8 +141,8 @@ function RowMenu({ acc, compact, onFav, onCopy, onEdit, onDelete }) {
 /* ═══════════════════════════ BACKUP CARD ═══════════════════════════ */
 function BackupCard({ b, onToggleUsed, onCopyError }) {
   const [open, setOpen] = uS(true);
-  const used = b.used || [];
-  const remaining = b.codes.length - used.length;
+  const usedIndexes = uM(() => new Set(b.used), [b.used]);
+  const remaining = b.codes.length - usedIndexes.size;
   return (
     <div style={{ border: '1px solid var(--border)', borderRadius: 8, overflow: 'hidden', background: 'var(--surface)' }}>
       <button onClick={() => setOpen((o) => !o)} style={{
@@ -150,18 +157,19 @@ function BackupCard({ b, onToggleUsed, onCopyError }) {
         <Icon d={I.arrow} size={17} style={{ color: 'var(--text-3)', transform: open ? 'rotate(90deg)' : 'rotate(0)', transition: 'transform .2s' }} />
       </button>
       {open && (
-        <div style={{ padding: '2px 13px 13px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 7 }}>
-          {b.codes.map((c, i) => {
-            const used = (b.used || []).includes(i);
+        <div style={{ padding: '2px 13px 13px' }}>
+          <PagedItems items={b.codes} label={`${b.issuer} recovery codes`}
+            style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 7 }} render={(c, i) => {
+            const used = usedIndexes.has(i);
             return (
-              <button key={i} onClick={async () => {
+              <button key={i} disabled={used && !onToggleUsed} onClick={async () => {
                 if (!used) {
-                  try { await navigator.clipboard.writeText(c); }
+                  try { await copySecret(c); }
                   catch { onCopyError(); return; }
                 }
-                onToggleUsed(b.id, i, c, !used);
+                onToggleUsed?.(b.id, i, c, !used);
               }}
-                title={used ? 'Mark unused' : 'Copy & mark used'}
+                title={used ? 'Mark unused' : onToggleUsed ? 'Copy & mark used' : 'Copy code'}
                 className="mono" style={{
                   display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
                   padding: '9px 11px', borderRadius: 7, border: '1px solid var(--border-2)',
@@ -173,7 +181,7 @@ function BackupCard({ b, onToggleUsed, onCopyError }) {
                 {!used && <Icon d={I.copy} size={13} style={{ color: 'var(--text-3)' }} />}
               </button>
             );
-          })}
+          }} />
         </div>
       )}
     </div>
@@ -181,7 +189,7 @@ function BackupCard({ b, onToggleUsed, onCopyError }) {
 }
 
 /* ═══════════════════════════ ADD / EDIT SHEET ═══════════════════════════ */
-function AddModal({ onClose, onSave, initial }) {
+function AddModal({ onClose, onSave, onMigration, onConfirm, initial }) {
   const editing = !!initial;
   const [issuer, setIssuer] = uS(initial?.issuer || '');
   const [account, setAccount] = uS(initial && initial.account !== '—' ? initial.account : '');
@@ -198,7 +206,15 @@ function AddModal({ onClose, onSave, initial }) {
 
   const provision = (text) => {
     try {
-      const { issuer, account, seed, ...settings } = parseOtpAuth(text, initial);
+      if (/^otpauth-migration:/i.test(text.trim())) {
+        if (!onMigration) throw new Error('Open Add account to import migration QR codes.');
+        const batch = parseGoogleMigration(text);
+        const part = batch.batchSize > 1 ? ` from QR ${batch.batchIndex + 1} of ${batch.batchSize}` : '';
+        const skipped = batch.unsupported ? ` ${batch.unsupported} unsupported entries will be skipped.` : '';
+        onConfirm(`Import ${batch.accounts.length} TOTP accounts${part}?${skipped}`, () => onMigration(batch.accounts));
+        return;
+      }
+      const { issuer, account, seed, ...settings } = parseOtpAuth(text);
       setIssuer(issuer);
       setAccount(account);
       setSecret(seed);
@@ -259,9 +275,13 @@ function AddModal({ onClose, onSave, initial }) {
   }, [camera]);
 
   const save = () => {
-    if (/^otpauth(?:-migration)?:/i.test(secret.trim())) {
+    if (/^otpauth-migration:/i.test(secret.trim())) {
+      provision(secret);
+      return;
+    }
+    if (/^otpauth:/i.test(secret.trim())) {
       try {
-        const entry = parseOtpAuth(secret, initial);
+        const entry = parseOtpAuth(secret);
         entry.issuer = issuer.trim() || entry.issuer;
         entry.account = account.trim() || entry.account;
         onSave({ id: initial?.id || crypto.randomUUID(), ...entry, tone: initial?.tone || autoTone(entry.issuer), fav: initial?.fav || false });
@@ -414,7 +434,7 @@ function AddBackupModal({ onClose, onSave }) {
               onChange={(e) => { setIssuer(e.target.value); setErr(''); }} />
           </Field>
           <Field label="Recovery codes" hint="one per line">
-            <textarea style={{ ...field, height: 140, resize: 'vertical', fontFamily: 'var(--font-mono)', fontSize: 13, letterSpacing: '.04em', lineHeight: 1.7 }}
+            <textarea spellCheck={false} autoCorrect="off" autoCapitalize="off" style={{ ...field, height: 140, resize: 'vertical', fontFamily: 'var(--font-mono)', fontSize: 13, letterSpacing: '.04em', lineHeight: 1.7 }}
               value={raw} placeholder={'8f2k-91xa\nq7w3-44mn\n0ab1-77cd'} onFocus={focus} onBlur={blur}
               onChange={(e) => { setRaw(e.target.value); setErr(''); }} />
           </Field>
@@ -464,7 +484,9 @@ function UnlockForm({ onUnlock, onDemo, notice, creating, onDownloadUnreadable }
     } catch (error) {
       if (!controller.signal.aborted) {
         setError(error.message);
-        setUnreadable(error.unreadable ?? null);
+        setUnreadable(error.unreadable === undefined ? null : {
+          format: 'keyring-local-recovery', version: 1, vault: error.unreadable, salt: error.salt,
+        });
         if (error.unreadable !== undefined) setRecovery(false);
         else if (error.recovery) setRecovery(true);
       }

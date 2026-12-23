@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- Open recoverable vaults read-only when legacy records are invalid or plaintext
+  migration runs out of browser storage.
+- Dismiss confirmations on lock, attempt clipboard clearing immediately on
+  lock, and paginate account and recovery views.
+- Restrict demo vaults to sample data and display a persistent notice.
+- Package the authenticator parsers and a synthetic conformance corpus for npm.
+- Accept non-canonical Base32 pad bits and raw plus signs in Google transfer URIs.
+- Smoke-test both staged release architectures (amd64, arm64) before promotion.
+- Note: the `legacy-auth` service (`auth/`) gates nothing; the frontend never calls it.
+
+- Import Google Authenticator transfer QR codes locally and check migration
+  fixtures with `npm run test:interop`.
+- Download unreadable vaults in the importable recovery format.
+- Use standard OTP defaults when replacing a provisioning URI.
+- Clear backup reminders only after verifying a matching encrypted backup.
+
+- Attempt to clear unchanged copied codes after 30 seconds when the tab has
+  focus and the browser allows clipboard access.
+- Import plaintext Aegis and 2FAS backups, skipping unsupported OTP types
+  and settings while rejecting malformed TOTP records and empty migrations.
+- Preserve unreadable vaults for recovery when unlock detects invalid records.
+- Add synthetic migration fixtures and a compatibility report.
+- Upgrade the legacy auth service to Gunicorn 27.0.1.
 - Confirm new vault passwords and show reminders to download an encrypted backup.
 - Recover valid accounts and individual recovery codes from legacy encrypted backups.
 - Read encrypted exports and migrate accounts with the offline CLI.

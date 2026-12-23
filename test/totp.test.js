@@ -28,10 +28,19 @@ for (const [time, ...codes] of [
 test('base32 accepts lowercase, whitespace and canonical padding', () => {
   assert.equal(Buffer.from(base32Decode('mzxw 6ytb oi======')).toString(), 'foobar');
   assert.equal(Buffer.from(base32Decode('MZXW6YTBOI')).toString(), 'foobar');
-  for (const invalid of ['JBSWY3DP0I', 'MZXW6YTBO', 'MZXW6YTBOJ', 'MZXW6YTBOI=', 'abcdef']) {
+  for (const invalid of ['JBSWY3DP0I', 'MZXW6YTBO', 'MZXW6YTBOI=', 'abcdef']) {
     assert.equal(isBase32(invalid), false, invalid);
     assert.throws(() => base32Decode(invalid), /base32/);
   }
+});
+
+test('provisioning decodes canonical and non-canonical trailing Base32 bits identically', () => {
+  const canonical = 'JBSWY3DPEHPK3PXPAA';
+  const nonCanonical = 'JBSWY3DPEHPK3PXPAB';
+  const parse = (seed) => parseOtpAuth(`otpauth://totp/fixture?secret=${seed}`);
+  assert.deepEqual(base32Decode(parse(nonCanonical).seed), base32Decode(parse(canonical).seed));
+  assert.throws(() => parseOtpAuth(`otpauth://totp/bad%ZZ?secret=${canonical}`),
+    { message: 'Use a standard otpauth TOTP QR code or URI.' });
 });
 
 test('provisioning handles issuer, escaped labels, and custom periods', async () => {
@@ -41,9 +50,12 @@ test('provisioning handles issuer, escaped labels, and custom periods', async ()
   });
   assert.equal(await realTotp(account.seed, Math.floor(119 / account.period), account), '46119246');
   assert.equal(parseOtpAuth(`otpauth://totp/alice?secret=${seeds.SHA1}`).digits, 6);
-  for (const suffix of ['&digits=7', '&algorithm=MD5', '&period=0', '&period=30&period=60', '&issuer=Other']) {
+  for (const suffix of ['&digits=7', '&algorithm=MD5', '&period=0', '&period=30&period=60', '&issuer=A&issuer=B']) {
     assert.throws(() => parseOtpAuth(`otpauth://totp/Cloudflare:alice?secret=${seeds.SHA1}${suffix}`));
   }
+  const mismatch = parseOtpAuth(`otpauth://TOTP/Foo%20Inc:alice?secret=${seeds.SHA1}&issuer=Foo`);
+  assert.equal(mismatch.issuer, 'Foo');
+  assert.equal(mismatch.account, 'alice');
   assert.throws(() => parseOtpAuth(`otpauth://hotp/alice?secret=${seeds.SHA1}`));
 });
 

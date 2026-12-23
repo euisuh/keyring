@@ -98,14 +98,32 @@ test('import validates seeds and used indexes before replacement', async () => {
   }
 });
 
-test('Aegis plaintext import preserves TOTP settings and rejects unsupported entries', async () => {
+test('Aegis plaintext import preserves TOTP settings and skips unsupported entries', async () => {
   const entry = { type: 'totp', uuid: 'aegis-01', issuer: 'Example', name: 'alice', favorite: true,
     info: { secret: account.seed, algo: 'SHA512', digits: 8, period: 60 } };
   const file = { version: 1, header: { slots: null, params: null }, db: { version: 4, entries: [entry] } };
   assert.deepEqual((await K.readExport(JSON.stringify(file))).accounts[0],
     { ...account, id: entry.uuid, fav: true, algorithm: 'SHA512', digits: 8, period: 60 });
-  file.db.entries.push({ ...entry, type: 'hotp' });
-  await assert.rejects(K.readExport(JSON.stringify(file)), /TOTP entries only/);
+  file.db.entries.push({ ...entry, uuid: 'aegis-02', type: 'hotp' }, { ...entry, uuid: 'aegis-03', type: 'steam' });
+  const mixed = await K.readExport(JSON.stringify(file));
+  assert.equal(mixed.accounts.length, 1);
+  assert.equal(mixed.unsupported, 2);
+});
+
+test('2FAS plaintext import keeps TOTP entries and counts the rest', async () => {
+  const otp = { issuer: 'Example', account: 'alice', digits: 8, period: 60, algorithm: 'SHA256', tokenType: 'TOTP' };
+  const file = { schemaVersion: 4, services: [
+    { name: 'Example', secret: account.seed, otp },
+    { name: 'Steam', secret: account.seed, otp: { ...otp, tokenType: 'STEAM' } },
+    { name: 'Counter', secret: account.seed, otp: { ...otp, tokenType: 'HOTP' } },
+  ] };
+  const imported = await K.readExport(JSON.stringify(file));
+  assert.equal(imported.unsupported, 2);
+  assert.equal(imported.accounts.length, 1);
+  assert.deepEqual(
+    [imported.accounts[0].issuer, imported.accounts[0].account, imported.accounts[0].algorithm, imported.accounts[0].digits, imported.accounts[0].period],
+    ['Example', 'alice', 'SHA256', 8, 60]);
+  await assert.rejects(K.readExport(JSON.stringify({ ...file, servicesEncrypted: 'x' })), /Unsupported export format|Invalid/);
 });
 
 test('legacy migration leaves invalid secrets and used indexes unchanged', async () => {
@@ -193,4 +211,59 @@ test('encrypted legacy export offers selective recovery when a seed is invalid',
     ...data.accounts, { ...account, id: 'broken', seed: 'X!' },
   ] }, params);
   assert.deepEqual(await K.readExport(exported, base), { ...data, encrypted: true, selective: true, skipped: 1 });
+});
+
+test('unrecoverable record shapes preserve ciphertext and block password rotation', async () => {
+  const base = await K.passwordKey(oldPassword);
+  const params = await K.newVaultKey(base);
+  for (const raw of [
+    { ...data, accounts: [...data.accounts, { id: 'missing-seed' }] },
+    { ...data, accounts: {} },
+    { ...data, backups: [{ ...data.backups[0], codes: [Number.MAX_SAFE_INTEGER + 1] }] },
+  ]) {
+    const snapshot = JSON.stringify(await K.sealVault(raw, params));
+    const storage = fixture({ kr_vault: snapshot });
+    await assert.rejects(loadVaultSession(storage, newPassword, { oldPassword, confirmPassword: newPassword, locks }),
+      /original vault was preserved/);
+    await assert.rejects(loadVaultSession(storage, oldPassword, { locks }), {
+      message: 'Vault contains invalid records. The original vault was preserved.',
+      unreadable: snapshot,
+    });
+    assert.equal(storage.getItem('kr_vault'), snapshot);
+  }
+});
+
+
+test('read-only unlock skips invalid seeds and repairs indexes without rewriting ciphertext', async () => {
+  const params = await K.newVaultKey(await K.passwordKey(oldPassword));
+  const raw = {
+    accounts: [...data.accounts, { ...account, id: 'broken', seed: 'INVALID!' }],
+    backups: [{ ...data.backups[0], used: [0, 2] }],
+  };
+  const snapshot = JSON.stringify(await K.sealVault(raw, params));
+  const storage = fixture({ kr_vault: snapshot });
+  const session = await loadVaultSession(storage, oldPassword, { locks });
+  assert.equal(session.readOnly, true);
+  assert.equal(session.skipped, 1);
+  assert.equal(session.repaired, 1);
+  assert.deepEqual(session.data, { ...data, backups: [{ ...data.backups[0], used: [0] }] });
+  await assert.rejects(loadVaultSession(storage, newPassword, { oldPassword, confirmPassword: newPassword, locks }),
+    /original vault was preserved/);
+  assert.equal(storage.getItem('kr_vault'), snapshot);
+});
+
+test('legacy plaintext remains exportable when storage has no room for ciphertext', async () => {
+  const accounts = JSON.stringify(data.accounts);
+  const backups = JSON.stringify(data.backups);
+  const storage = fixture({ kr_accounts: accounts, kr_backups: backups });
+  storage.setItem = () => { throw new DOMException('Storage full', 'QuotaExceededError'); };
+  const session = await loadVaultSession(storage, oldPassword, { confirmPassword: oldPassword, locks });
+  assert.equal(session.readOnly, true);
+  assert.equal(session.saved, false);
+  assert.deepEqual(session.legacyRecords, { kr_accounts: accounts, kr_backups: backups });
+  const exported = await K.buildExport(session.data, session.params);
+  assert.deepEqual(await K.readExport(exported, session.base), { ...data, encrypted: true });
+  assert.equal(storage.getItem('kr_accounts'), accounts);
+  assert.equal(storage.getItem('kr_backups'), backups);
+  assert.equal(storage.getItem('kr_vault'), null);
 });

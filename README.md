@@ -20,7 +20,7 @@ Try the sample vault locally at `/keyring/?demo=1` after starting Keyring.
 - **Backup codes** — per-service recovery code sets with tap-to-copy and used-state tracking
 - **Import and export** — encrypted JSON backup and restore; older plaintext exports still import. Writable vault limits are 4 MiB, 500 accounts, 100 recovery-code sets, and 100 codes per set. Encrypted recovery supports selective import.
 - **Save recovery** — stale tabs cannot overwrite newer data. Failed saves can be retried or exported while unlocked. Auto-lock stores an encrypted draft when browser storage permits.
-- **Demo mode** — `?demo=1` loads sample accounts without touching the real vault
+- **Demo mode** — `?demo=1` shows a sample vault with editing and imports disabled
 - **Drag reorder** — HTML5 drag-and-drop to reorder accounts
 - **Tweaks panel** — live accent color, density, layout, and theme switching
 - **Installable web app** — responsive layout, home-screen icon, and offline vault access
@@ -64,24 +64,46 @@ through browser history requires another unlock.
 - To reset a vault, download its recovery file, then select that file and
   submit again with the new password and its confirmation. Keyring verifies the exact ciphertext
   and legacy salt before replacing the vault. Keep the file and original password.
-- Encrypted vaults up to an 8 MiB recovery envelope can open read-only when
-  they exceed normal write limits. Export the vault, open the encrypted file
-  through **Import vault**, and select a subset within the write limits.
-  Recovery can omit accounts with invalid legacy secrets and select individual
-  codes from oversized sets. Verified legacy plaintext is removed after an
-  encrypted replacement saves. If the stored vault is unreadable, download its
-  raw ciphertext from the unlock screen.
+- Encrypted vaults up to an 8 MiB recovery envelope can open read-only if
+  they exceed write limits or contain invalid legacy seeds or recovery-code
+  indexes. Keyring reports skipped accounts and ignored indexes. Download
+  an encrypted backup of the recovered entries or keep a copy of the original
+  ciphertext with **Download original vault**. To make an oversized vault
+  writable, open its export through **Import vault** and select a subset.
+- Legacy plaintext opens read-only if it exceeds write limits or browser
+  storage has insufficient room for the encrypted replacement. Export an
+  encrypted backup while the vault is open. The original data remains
+  plaintext until a replacement saves successfully.
+- If the stored vault is unreadable, download its recovery file from the
+  unlock screen to preserve the original encrypted data.
+- To rehearse recovery, choose **Verify backup** in the vault menu and select
+  an encrypted Keyring backup. Enter its password if prompted. Keyring checks
+  whether the backup opens and whether its ordered account and recovery records,
+  including used-code state, match the open vault. A verified match clears the
+  reminder for that saved vault for seven days or until the next saved edit.
+  Verification leaves the vault contents intact. A download alone keeps the reminder visible.
 - Keyring auto-locks after five idle or hidden minutes by default. After
   unlocking again, use **Restore draft**, **Export draft**, or **Discard draft**
   for failed writes retained at timeout. Restoring replaces the current vault
   after confirmation. If its password has changed, export the draft and
   import it with the password used to seal it.
+- Keyring attempts to clear copied TOTP and backup codes after 30 seconds,
+  or when focus returns if the tab was hidden or unfocused. Clearing depends
+  on browser clipboard permissions and only occurs if the copied value is
+  still on the clipboard. Locking also attempts any pending clear.
 
-- To migrate from Aegis, choose an unencrypted JSON export and open it through
-  **Import vault**. Keyring validates the entire file before asking to replace
-  the current vault. Only TOTP entries are supported. Export your current vault
-  first and delete the plaintext Aegis file after importing.
+- To migrate from Aegis or 2FAS, choose an unencrypted JSON export and open it
+  through **Import vault**. Keyring validates the file before asking to replace
+  the current vault. The confirmation prompt counts skipped entries, including
+  HOTP, Steam, and TOTP entries with unsupported settings. A malformed TOTP
+  record or a backup with no supported TOTP entries stops the import. Export
+  your current vault first and delete the plaintext file after importing.
   [Aegis vault format](https://github.com/beemdevelopment/Aegis/blob/master/docs/vault.md)
+
+- To migrate from Google Authenticator, open **Add account** and scan a transfer
+  QR, upload its image, or paste an `otpauth-migration://` URI. Confirm each QR
+  in the export. Keyring appends supported TOTP accounts and skips duplicates.
+  Keep transfer QR codes private because they contain plaintext seeds.
 
 ### Command-line access
 
@@ -126,11 +148,11 @@ The override removes the published host port. Open `/keyring/` through the HTTPS
 ### Release images
 
 Build images locally with `docker compose up -d --build`. The release
-workflow builds and verifies the container images when a release tag is pushed.
+workflow builds the web image, smoke-tests its exact digest, and publishes it when a release tag is pushed.
 
 ### Live demo
 
-The Pages build opens an ephemeral sample vault. Preview it with
+The Pages build opens a sample-only vault with a persistent demo banner. Preview it with
 `npm run build -- --pages`, then run `python3 -m http.server 8080 -d dist`
 and visit `http://localhost:8080/keyring/`. Once the Pages workflow is on
 `main`, select **GitHub Actions** as the Pages source and run **Live demo**.
@@ -140,17 +162,18 @@ and visit `http://localhost:8080/keyring/`. Once the Pages workflow is on
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `KEYRING_CREDENTIAL_HASH` | Optional legacy API verifier as `identifier:salt_hex:digest_hex` | Unset |
-| `KEYRING_VERSION` | Image tag for both containers | `latest` |
+| `KEYRING_VERSION` | Image tag for the web container | `latest` |
 
 ### Optional legacy API
 
 The browser unlock flow uses a separate local password. If an integration
 still uses the credential endpoint, give it a dedicated password. Generate
-its scrypt verifier, configure `KEYRING_CREDENTIAL_HASH`, and start both
-Compose services. Use the variable names in `.env.example`.
+its scrypt verifier and configure `KEYRING_CREDENTIAL_HASH`. Build and start
+the optional API from source with the `legacy-auth` profile. Use the variable names in `.env.example`.
 
 ```sh
 python3 scripts/credential-hash.py
+docker compose --profile legacy-auth up -d --build
 ```
 
 With both services running, `GET /keyring/api/health` reports API health.
@@ -198,20 +221,27 @@ python3 -m venv .venv
 cd auth && ../.venv/bin/python -m unittest -v
 ```
 
-The Node tests (Node 20+, no dependencies) cover vault crypto (v2 round-trip,
+The Node tests (Node 22, dependencies installed via npm) cover vault crypto (v2 round-trip,
 legacy vault decryption, wrong password, IV uniqueness, tampering, KDF bounds,
 export/import) and the CSP: `test/csp.test.js` asserts the exact header value in
 `nginx.conf` and that the HTML pages load only same-origin `.js` files with no
 inline scripts:
 
 ```bash
-node --test test/*.test.js
+npm ci
+npm test
 ```
 
 The interoperability tests cover all Appendix B vectors across three
 algorithms, leading zeros, Base32 encoding, provisioning URIs, and a 60-second
 period. GitHub Actions also builds both images, runs `nginx -t`, and checks the
 Compose health, redirect, and auth responses (200, 401, 429). [RFC 6238](https://www.rfc-editor.org/rfc/rfc6238.html) · [Key URI Format](https://github.com/google/google-authenticator/wiki/Key-Uri-Format)
+
+The [authenticator compatibility report](docs/interoperability.md) lists
+reproducible migration checks and links to synthetic fixtures. Run the offline
+corpus with `npm run test:interop` after installing dependencies.
+Build a standalone, dependency-free npm tarball with `npm run pack:interop`.
+It includes the shared parsers, synthetic fixtures, and conformance tests.
 
 The Playwright smoke test exercises unlock, one-click URI provisioning, reload,
 RFC-vector display and clipboard copy, import replacement, and auto-lock.
@@ -242,7 +272,7 @@ public/
     index.html          # Legacy credential URL
   keyring-crypto.jsx    # Vault envelope: PBKDF2 + AES-GCM, import/export (plain JS, Node-testable)
   keyring-totp.js       # Base32, RFC 6238, and provisioning URIs
-  keyring-lib.jsx       # Shared icons and components
+  keyring-lib.jsx       # Shared icons, components, clipboard auto-clear
   keyring-app.jsx       # Root vault app — auth routing, account list, vault persistence
   keyring-screens.jsx   # AccountRow, BackupCard, AddModal, AddBackupModal
   credential-app.jsx    # Redirects legacy credential URLs
@@ -261,6 +291,7 @@ package.json / package-lock.json
 .env.example
 test/
   vault-crypto.test.js  # node --test
+  lib.test.js           # Period math and clipboard clearing
   totp.test.js          # RFC vectors and provisioning
   csp.test.js           # CSP header + script-tag checks
 docs/

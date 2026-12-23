@@ -21,6 +21,9 @@ test('nginx CSP header value is exactly the documented policy', () => {
 test('every CSP add_header uses the shared policy', () => {
   const lines = nginx.split('\n').filter((l) => /^\s*add_header\s+Content-Security-Policy/i.test(l));
   assert.ok(lines.length > 0);
+  const worker = nginx.match(/location = \/keyring\/service-worker\.js \{([^}]+)\}/);
+  assert.match(worker?.[1] ?? '', /add_header Content-Security-Policy \$keyring_csp always;/);
+  assert.match(worker[1], /add_header Cache-Control "no-cache" always;/);
   for (const l of lines) assert.match(l, /add_header Content-Security-Policy \$keyring_csp always;/);
 });
 

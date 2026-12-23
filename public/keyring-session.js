@@ -2,7 +2,8 @@
 const sessionCrypto = typeof module !== 'undefined' && module.exports ? require('./keyring-crypto.jsx') : KeyringCrypto;
 
 const MIN_VAULT_PASSWORD = 10;
-const unreadableVault = (stored) => Object.assign(new Error('Stored vault is unreadable.'), { unreadable: stored });
+const unreadableVault = (stored, salt, message = 'Stored vault is unreadable.') =>
+  Object.assign(new Error(message), { unreadable: stored, salt });
 
 async function loadVaultSession(storage, password, { oldPassword, confirmPassword, reset, isActive, locks } = {}) {
   const validateNewPassword = () => {
@@ -23,7 +24,7 @@ async function loadVaultSession(storage, password, { oldPassword, confirmPasswor
     try {
       opened = await sessionCrypto.openVault(stored, unlockBase, salt, sessionCrypto.MAX_RECOVERY_BYTES);
     } catch (error) {
-      if (error.name !== 'OperationError') throw unreadableVault(stored);
+      if (error.name !== 'OperationError') throw unreadableVault(stored, salt);
       if (reset) {
         const text = await reset(stored, salt);
         let file;
@@ -52,15 +53,18 @@ async function loadVaultSession(storage, password, { oldPassword, confirmPasswor
       legacyRecords = { kr_accounts: accounts, kr_backups: backups };
     }
   }
-  let data, readOnly = false;
-  try { data = sessionCrypto.sanitizeVault(raw); }
+  let recovery;
+  try { recovery = sessionCrypto.recoverVault(raw); }
   catch (error) {
-    if (!sessionCrypto.isVaultLimit(error)) {
-      if (stored !== null) throw unreadableVault(stored);
-      throw error;
+    if (stored !== null) {
+      throw unreadableVault(stored, salt, 'Vault contains invalid records. The original vault was preserved.');
     }
-    data = sessionCrypto.sanitizeVault(raw, false);
-    readOnly = true;
+    throw error;
+  }
+  const { data, skipped, repaired } = recovery;
+  let { readOnly } = recovery;
+  if ((skipped || repaired) && oldPassword && !reset) {
+    throw new Error('Password unchanged. Unlock with the original password to recover records. The original vault was preserved.');
   }
   if (readOnly && oldPassword && !reset) {
     throw new Error('Password unchanged. Unlock with the original password and recover a smaller vault before changing it.');
@@ -68,10 +72,17 @@ async function loadVaultSession(storage, password, { oldPassword, confirmPasswor
   if (!params) {
     params = await sessionCrypto.newVaultKey(base);
     if (!readOnly) {
-      snapshot = await saveVaultDraft(storage, stored, data, params, isActive, locks, legacyRecords);
+      try { snapshot = await saveVaultDraft(storage, stored, data, params, isActive, locks, legacyRecords); }
+      catch (error) {
+        if (!legacyRecords || error.name !== 'QuotaExceededError') throw error;
+        readOnly = true;
+      }
     }
   }
-  return { data, params, base, snapshot, readOnly, legacyRecords: readOnly ? legacyRecords : undefined, saved: snapshot !== stored };
+  return {
+    data, params, base, snapshot, salt, readOnly, skipped, repaired,
+    legacyRecords: readOnly ? legacyRecords : undefined, saved: snapshot !== stored,
+  };
 }
 
 async function saveVaultDraft(storage, snapshot, data, params, isActive, locks, legacyRecords) {

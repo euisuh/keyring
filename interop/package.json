@@ -1,0 +1,12 @@
+{
+  "name": "keyring-authenticator-interop",
+  "version": "0.1.0",
+  "description": "Dependency-free TOTP provisioning and authenticator migration parsers",
+  "license": "MIT",
+  "engines": { "node": ">=22" },
+  "exports": {
+    ".": "./index.js",
+    "./corpus": "./fixtures/corpus.json"
+  },
+  "scripts": { "test": "node --test conformance.test.js" }
+}

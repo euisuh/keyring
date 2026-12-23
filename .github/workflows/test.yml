@@ -32,7 +32,9 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
-      - run: node --test test/*.test.js
+      - run: npm ci
+      - run: npm test
+      - run: npm run pack:interop -- "$RUNNER_TEMP"
 
   frontend-build:
     runs-on: ubuntu-latest
@@ -74,3 +76,5 @@ jobs:
       - run: docker run --rm --add-host keyring-auth:127.0.0.1 ghcr.io/euisuh/keyring:latest nginx -t
       - run: docker compose up -d --wait
       - run: bash scripts/smoke.sh
+      - run: docker compose --profile legacy-auth up -d --build --wait
+      - run: bash scripts/smoke.sh --legacy-auth

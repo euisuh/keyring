@@ -36,36 +36,36 @@ jobs:
             END { if (!found) exit 1 }
           ' CHANGELOG.md > release-notes.md || { echo "No changelog section for $GITHUB_REF_NAME"; exit 1; }
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+        with:
+          image: docker.io/tonistiigi/binfmt:qemu-v10.0.4-56@sha256:30cc9a4d03765acac9be2ed0afc23af1ad018aed2c28ea4be8c2eb9afe03fbd1
+          platforms: arm64
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
-      - name: Build and verify both staged images
+      - name: Build and verify staged image
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           stage="build-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          for service in keyring keyring-auth; do
-            context=.
-            if [ "$service" = keyring-auth ]; then context=./auth; fi
-            image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$service"
-            docker buildx build --platform linux/amd64,linux/arm64 \
-              --provenance=true --sbom=true --push --tag "$image:$stage" \
-              --metadata-file "$service.json" \
-              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$context"
-            digest=$(jq -er '."containerimage.digest"' "$service.json")
-            docker buildx imagetools inspect "$image@$digest"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/keyring"
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --provenance=true --sbom=true --push --tag "$image:$stage" \
+            --metadata-file keyring.json \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
+          digest=$(jq -er '."containerimage.digest"' keyring.json)
+          docker buildx imagetools inspect "$image@$digest"
+          printf 'services:\n  keyring-nginx:\n    image: %s@%s\n' "$image" "$digest" > release-compose.yml
+          for platform in linux/amd64 linux/arm64; do
+            DOCKER_DEFAULT_PLATFORM=$platform docker compose -f docker-compose.yml -f release-compose.yml up --no-build --pull always -d --wait
+            bash scripts/smoke.sh
+            docker compose -f docker-compose.yml -f release-compose.yml down -v
           done
-          KEYRING_VERSION="$stage" KEYRING_CREDENTIAL_HASH=ci@example.invalid:00000000000000000000000000000000:c2c208b4612080b8fed218eb580a8d0786dca66cb98ab842490d553db51055c0 \
-            docker compose up --no-build --pull always -d --wait
-          bash scripts/smoke.sh
-      - name: Promote verified image digests
+      - name: Promote verified image digest
         run: |
           for tag in "$GITHUB_REF_NAME" latest; do
             if [ "$tag" = latest ] && [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then break; fi
-            for service in keyring keyring-auth; do
-              image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$service"
-              digest=$(jq -er '."containerimage.digest"' "$service.json")
-              docker buildx imagetools create --tag "$image:$tag" "$image@$digest"
-            done
+            image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/keyring"
+            digest=$(jq -er '."containerimage.digest"' keyring.json)
+            docker buildx imagetools create --tag "$image:$tag" "$image@$digest"
           done
       - name: Create GitHub release
         env:
