@@ -69,8 +69,14 @@ through browser history requires another unlock.
   through **Import vault**, and select a subset within the write limits.
   Recovery can omit accounts with invalid legacy secrets and select individual
   codes from oversized sets. Verified legacy plaintext is removed after an
-  encrypted replacement saves. If the stored vault is unreadable, download its
+  encrypted replacement saves. Oversized legacy plaintext remains unprotected
+  until that replacement saves. If the stored vault is unreadable, download its
   raw ciphertext from the unlock screen.
+- To rehearse recovery, choose **Verify backup** in the vault menu and select
+  an encrypted Keyring backup. Enter its password if prompted. Keyring checks
+  whether the backup opens and whether its ordered account and recovery records,
+  including used-code state, match the open vault. Verification leaves browser
+  storage and the open vault intact.
 - Keyring auto-locks after five idle or hidden minutes by default. After
   unlocking again, use **Restore draft**, **Export draft**, or **Discard draft**
   for failed writes retained at timeout. Restoring replaces the current vault
@@ -126,7 +132,7 @@ The override removes the published host port. Open `/keyring/` through the HTTPS
 ### Release images
 
 Build images locally with `docker compose up -d --build`. The release
-workflow builds and verifies the container images when a release tag is pushed.
+workflow builds the web image, smoke-tests its exact digest, and publishes it when a release tag is pushed.
 
 ### Live demo
 
@@ -140,17 +146,18 @@ and visit `http://localhost:8080/keyring/`. Once the Pages workflow is on
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `KEYRING_CREDENTIAL_HASH` | Optional legacy API verifier as `identifier:salt_hex:digest_hex` | Unset |
-| `KEYRING_VERSION` | Image tag for both containers | `latest` |
+| `KEYRING_VERSION` | Image tag for the web container | `latest` |
 
 ### Optional legacy API
 
 The browser unlock flow uses a separate local password. If an integration
 still uses the credential endpoint, give it a dedicated password. Generate
-its scrypt verifier, configure `KEYRING_CREDENTIAL_HASH`, and start both
-Compose services. Use the variable names in `.env.example`.
+its scrypt verifier and configure `KEYRING_CREDENTIAL_HASH`. Build and start
+the optional API from source with the `legacy-auth` profile. Use the variable names in `.env.example`.
 
 ```sh
 python3 scripts/credential-hash.py
+docker compose --profile legacy-auth up -d --build
 ```
 
 With both services running, `GET /keyring/api/health` reports API health.

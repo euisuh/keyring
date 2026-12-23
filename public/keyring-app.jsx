@@ -72,6 +72,7 @@ function App() {
     } catch { setStorageStatus('Could not request persistent storage.'); }
   };
   const importRef = React.useRef(null);
+  const verifyFile = React.useRef(false);
   const [user, setUser] = React.useState(KR_DEMO ? GUEST : null);
   const active = React.useRef(null);
   const pending = React.useRef(null);
@@ -88,8 +89,10 @@ function App() {
   const [addingBackup, setAddingBackup] = React.useState(false);
   const [editing, setEditing] = React.useState(null);
   const [selection, setSelection] = React.useState(null);
+  const selected = React.useMemo(() => new Map(), [selection]);
   const [drafts, setDrafts] = React.useState([]);
   const [lockNotice, setLockNotice] = React.useState('');
+  const [verification, setVerification] = React.useState('');
   const [importRetry, setImportRetry] = React.useState(null);
   const [toast, showToast] = useToast();
   const { step, left, stepFor, leftFor } = useClock(!!user);
@@ -186,6 +189,7 @@ function App() {
     try { data = sanitizeVault(data); }
     catch (error) { showToast(error.message); return false; }
     latestVault.current = data;
+    setVerification('');
     setAccounts(data.accounts);
     setBackups(data.backups);
     if (KR_DEMO) {
@@ -234,6 +238,7 @@ function App() {
       setAddingBackup(false);
       setEditing(null);
       setImportRetry(null);
+      setVerification('');
       setSelection(null);
       setDrafts([]);
       setQuery('');
@@ -311,14 +316,14 @@ function App() {
       setLastExport(at);
     } catch {}
   };
-  const importVault = async (text, unlock, oldPassword) => {
+  const importVault = async (text, unlock, oldPassword, verify = false) => {
     if (!unlock || active.current !== unlock) return;
     let imported;
     try { imported = await readExport(text, baseKey.current, oldPassword); }
     catch (error) {
       if (active.current !== unlock) return;
       if (error.name === 'OperationError') {
-        setImportRetry({ text, unlock, error: oldPassword === undefined ? '' : 'Could not open the export with that password.' });
+        setImportRetry({ text, unlock, verify, error: oldPassword === undefined ? '' : 'Could not open the export with that password.' });
       } else {
         setImportRetry(null);
         showToast(error.message);
@@ -327,6 +332,17 @@ function App() {
     }
     if (active.current !== unlock) return;
     setImportRetry(null);
+    if (verify) {
+      const { accounts, backups, encrypted, skipped } = imported;
+      if (!encrypted) {
+        setVerification('Choose an encrypted Keyring backup to verify.');
+        return;
+      }
+      const current = sanitizeVault(latestVault.current, false);
+      const matches = !skipped && JSON.stringify({ accounts, backups }) === JSON.stringify(current);
+      setVerification(matches ? 'Backup matches the open vault.' : 'Backup opened, but differs from the open vault.');
+      return;
+    }
     if (imported.selective) {
       setSelection(imported);
       return;
@@ -341,10 +357,13 @@ function App() {
   const handleImportFile = async (event) => {
     const file = event.target.files?.[0];
     if (!file) return;
+    const verify = verifyFile.current;
+    verifyFile.current = false;
+    if (verify) setVerification('');
     event.target.value = '';
     if (file.size > MAX_RECOVERY_BYTES + 2048) { showToast('Import file is too large'); return; }
     const unlock = active.current;
-    try { await importVault(await file.text(), unlock); }
+    try { await importVault(await file.text(), unlock, undefined, verify); }
     catch { if (active.current === unlock) showToast('Could not read this import file'); }
   };
 
@@ -542,11 +561,15 @@ function App() {
         </button>
         <AccountMenu user={user} size={iconBtnSize} onSignOut={handleSignOut}
           onExport={user.guest ? null : exportVault}
-          onImport={user.guest ? null : () => importRef.current?.click()} />
+          onImport={user.guest ? null : (verify) => {
+            verifyFile.current = verify;
+            importRef.current?.click();
+          }} />
       </header>
       <input ref={importRef} type="file" accept=".json" style={{ display: 'none' }} onChange={handleImportFile} />
 
       {(saveStatus || stale || readOnly) && <div role="status" style={{ padding: '8px 18px' }}>
+        {readOnly && legacyRecords.current && 'Legacy data is still plaintext. Password protection starts after a smaller vault is saved.'}{' '}
         {readOnly && 'This vault exceeds current limits. Export is available in read-only mode.'} {saveStatus} {stale && 'Vault changed in another tab.'}{' '}
         {saveStatus.startsWith('Unsaved') && !stale && <button onClick={persist}>Retry save</button>}{' '}
         {saveStatus.startsWith('Unsaved') && <button onClick={exportVault}>Export unsaved vault</button>}{' '}
@@ -557,6 +580,10 @@ function App() {
         {storageStatus}{' '}
         {(!lastExport || Date.now() - lastExport >= BACKUP_AGE_MS || pending.current || stale) &&
           <>Keep an encrypted backup of this vault. <button onClick={exportVault}>Download backup</button></>}
+      </div>}
+
+      {verification && <div role="status" style={{ padding: '8px 18px' }}>
+        {verification}{' '}<button onClick={() => setVerification('')}>Dismiss</button>
       </div>}
 
       {/* toolbar */}
@@ -607,17 +634,19 @@ function App() {
       </div>}
       {selection && <form role="dialog" aria-label="Selective recovery" className="scroll" style={{ padding: 18 }} onSubmit={(event) => {
         event.preventDefault();
-        const fields = new FormData(event.currentTarget);
-        const wholeSets = new Set(fields.getAll('backups'));
+        const indexesFor = (kind) => [...(selected.get(kind) ?? [])].sort((a, b) => a - b);
+        const wholeSets = selected.get('backups');
         const data = {
-          accounts: fields.getAll('accounts').map((index) => selection.accounts[index]),
+          accounts: indexesFor('accounts').map((index) => selection.accounts[index]),
           backups: selection.backups.flatMap((entry, index) => {
-            if (wholeSets.has(String(index))) return [entry];
-            const indexes = fields.getAll(`codes-${index}`).map(Number);
-            return indexes.length ? [{
+            if (wholeSets?.has(index)) return [entry];
+            const indexes = indexesFor(`codes-${index}`);
+            if (!indexes.length) return [];
+            const used = new Set(entry.used);
+            return [{
               ...entry, codes: indexes.map((i) => entry.codes[i]),
-              used: indexes.flatMap((i, position) => entry.used.includes(i) ? [position] : []),
-            }] : [];
+              used: indexes.flatMap((i, position) => used.has(i) ? [position] : []),
+            }];
           }),
         };
         if (!data.accounts.length && !data.backups.length) {
@@ -629,28 +658,16 @@ function App() {
       }}>
         <p>Select entries to recover within the writable vault limits.</p>
         {selection.skipped > 0 && <p>{selection.skipped} accounts with invalid secrets were skipped. Keep the original backup.</p>}
-        {['accounts', 'backups'].map((kind) => <fieldset key={kind}>
-          <legend>{kind === 'accounts' ? 'Accounts' : 'Recovery code sets'}</legend>
-          {selection[kind].map((entry, index) => kind === 'backups' &&
-            (entry.codes.length > 100 || entry.codes.some((code) => code.length > 256)) ?
-            <details key={entry.id}><summary>{entry.issuer} — select individual codes</summary>
-              {entry.codes.map((code, i) => <div key={i}><label>
-                <input type="checkbox" name={`codes-${index}`} value={i} disabled={code.length > 256} />
-                {' '}{code} {entry.used.includes(i) && '(used)'}
-              </label></div>)}
-            </details> : <div key={entry.id}><label>
-            <input type="checkbox" name={kind} value={index} /> {entry.issuer} {entry.account}
-          </label></div>)}
-        </fieldset>)}
+        <RecoveryChoices selection={selection} selected={selected} />
         <button>Import selected entries</button>{' '}
         <button type="button" onClick={() => setSelection(null)}>Cancel</button>
       </form>}
-      {importRetry && <form role="dialog" aria-label="Encrypted import" style={{ padding: 18 }} onSubmit={(event) => {
+      {importRetry && <form role="dialog" aria-label={importRetry.verify ? "Verify backup" : "Encrypted import"} style={{ padding: 18 }} onSubmit={(event) => {
         event.preventDefault();
         const input = event.currentTarget.elements.exportPassword;
         const password = input.value;
         input.value = '';
-        void importVault(importRetry.text, importRetry.unlock, password);
+        void importVault(importRetry.text, importRetry.unlock, password, importRetry.verify);
       }}>
         <label>Export password <input name="exportPassword" type="password" autoComplete="off" required /></label>{' '}
         <button>Unlock export</button>{' '}
@@ -669,6 +686,55 @@ function App() {
       `}</style>
     </div>
   );
+}
+
+function RecoveryPages({ items, label, render }) {
+  const [page, setPage] = React.useState(0);
+  const size = 25;
+  const pages = Math.ceil(items.length / size);
+  const current = Math.min(page, Math.max(0, pages - 1));
+  const start = current * size;
+  return <fieldset aria-label={label}>
+    <legend>{label}</legend>
+    {items.slice(start, start + size).map((item, index) => render(item, start + index))}
+    {pages > 1 && <div>
+      <button type="button" disabled={!current} onClick={() => setPage(current - 1)}>Previous page</button>{' '}
+      {current + 1} of {pages}{' '}
+      <button type="button" disabled={current + 1 === pages} onClick={() => setPage(current + 1)}>Next page</button>
+    </div>}
+  </fieldset>;
+}
+
+const RecoveryChoices = React.memo(function RecoveryChoices({ selection, selected }) {
+  const [, refresh] = React.useReducer((value) => value + 1, 0);
+  const choice = (kind, index, label, disabled = false) => <label>
+    <input type="checkbox" disabled={disabled} checked={selected.get(kind)?.has(index) ?? false}
+      onChange={(event) => {
+        if (!selected.has(kind)) selected.set(kind, new Set());
+        const indexes = selected.get(kind);
+        if (event.target.checked) indexes.add(index);
+        else indexes.delete(index);
+        refresh();
+      }} />
+    {' '}{label}
+  </label>;
+  return <>
+    <RecoveryPages items={selection.accounts} label="Accounts" render={(entry, index) =>
+      <div key={entry.id}>{choice('accounts', index, `${entry.issuer} ${entry.account}`)}</div>} />
+    <RecoveryPages items={selection.backups} label="Recovery code sets" render={(entry, index) =>
+      entry.codes.length > 100 || entry.codes.some((code) => code.length > 256) ?
+        <RecoveryCodeChoices key={entry.id} entry={entry} index={index} choice={choice} /> :
+        <div key={entry.id}>{choice('backups', index, entry.issuer)}</div>} />
+  </>;
+});
+
+function RecoveryCodeChoices({ entry, index, choice }) {
+  const used = React.useMemo(() => new Set(entry.used), [entry.used]);
+  return <details>
+    <summary>{entry.issuer} — select individual codes</summary>
+    <RecoveryPages items={entry.codes} label={`${entry.issuer} codes`} render={(code, i) =>
+      <div key={i}>{choice(`codes-${index}`, i, used.has(i) ? `${code} (used)` : code, code.length > 256)}</div>} />
+  </details>;
 }
 
 function AccountMenu({ user, size = 38, onSignOut, onExport, onImport }) {
@@ -704,8 +770,9 @@ function AccountMenu({ user, size = 38, onSignOut, onExport, onImport }) {
           {onExport && <>
             {[
               [I.download, 'Export vault', () => { onExport(); setOpen(false); }],
-              [I.upload,   'Import vault', () => { setOpen(false); setTimeout(() => onImport(), 50); }],
-            ].filter(([, label]) => label !== 'Import vault' || onImport).map(([icon, label, fn]) => (
+              [I.upload, 'Import vault', onImport && (() => { setOpen(false); onImport(false); })],
+              [I.upload, 'Verify backup', onImport && (() => { setOpen(false); onImport(true); })],
+            ].filter(([, , fn]) => fn).map(([icon, label, fn]) => (
               <button key={label} onClick={fn} style={{
                 width: '100%', display: 'flex', alignItems: 'center', gap: 9, padding: '9px 10px',
                 border: 'none', background: 'transparent', borderRadius: 7, color: 'var(--text)',

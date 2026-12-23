@@ -41,9 +41,12 @@ test('provisioning handles issuer, escaped labels, and custom periods', async ()
   });
   assert.equal(await realTotp(account.seed, Math.floor(119 / account.period), account), '46119246');
   assert.equal(parseOtpAuth(`otpauth://totp/alice?secret=${seeds.SHA1}`).digits, 6);
-  for (const suffix of ['&digits=7', '&algorithm=MD5', '&period=0', '&period=30&period=60', '&issuer=Other']) {
+  for (const suffix of ['&digits=7', '&algorithm=MD5', '&period=0', '&period=30&period=60', '&issuer=A&issuer=B']) {
     assert.throws(() => parseOtpAuth(`otpauth://totp/Cloudflare:alice?secret=${seeds.SHA1}${suffix}`));
   }
+  const mismatch = parseOtpAuth(`otpauth://TOTP/Foo%20Inc:alice?secret=${seeds.SHA1}&issuer=Foo`);
+  assert.equal(mismatch.issuer, 'Foo');
+  assert.equal(mismatch.account, 'alice');
   assert.throws(() => parseOtpAuth(`otpauth://hotp/alice?secret=${seeds.SHA1}`));
 });
 

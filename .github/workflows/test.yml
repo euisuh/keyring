@@ -74,3 +74,5 @@ jobs:
       - run: docker run --rm --add-host keyring-auth:127.0.0.1 ghcr.io/euisuh/keyring:latest nginx -t
       - run: docker compose up -d --wait
       - run: bash scripts/smoke.sh
+      - run: docker compose --profile legacy-auth up -d --build --wait
+      - run: bash scripts/smoke.sh --legacy-auth

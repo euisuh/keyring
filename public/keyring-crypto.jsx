@@ -183,7 +183,7 @@ function sanitizeImport(data, enforceLimits = true) {
     throw new Error('Invalid export record');
   }
   for (const [index, backup] of (data.backups ?? []).entries()) {
-    if (backup.codes.some((code) => typeof code !== 'string' && !Number.isFinite(code))) {
+    if (backup.codes.some((code) => typeof code !== 'string' && !Number.isSafeInteger(code))) {
       throw new Error('Invalid recovery code');
     }
     if (backup.used !== undefined && (!Array.isArray(backup.used) || backup.used.length !== clean.backups[index].used.length)) {

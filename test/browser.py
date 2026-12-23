@@ -228,8 +228,18 @@ class BrowserTest(unittest.TestCase):
             self.import_file(page, payload.encode())
             dialog = page.get_by_role("dialog", name="Selective recovery")
             expect(dialog).to_be_visible()
-            dialog.get_by_label("Recovery 500 alice", exact=True).check()
+            accounts = dialog.get_by_role("group", name="Accounts")
+            for _ in range(20):
+                accounts.get_by_role("button", name="Next page").click()
+            accounts.get_by_label("Recovery 500 alice", exact=True).check()
+            accounts.get_by_role("button", name="Previous page").click()
+            accounts.get_by_role("button", name="Next page").click()
+            expect(accounts.get_by_label("Recovery 500 alice", exact=True)).to_be_checked()
             dialog.get_by_text("Recovery set — select individual codes").click()
+            codes = dialog.get_by_role("group", name="Recovery set codes")
+            expect(codes.get_by_role("checkbox")).to_have_count(25)
+            for _ in range(4):
+                codes.get_by_role("button", name="Next page").click()
             dialog.get_by_label("code-100 (used)", exact=True).check()
             page.once("dialog", lambda confirmation: confirmation.accept())
             dialog.get_by_role("button", name="Import selected entries").click()
@@ -241,6 +251,48 @@ class BrowserTest(unittest.TestCase):
                 return opened.data.backups[0]?.codes.join() === 'code-100' &&
                     opened.data.backups[0]?.used.join() === '0';
             }""")
+
+    def test_backup_verification_matches_and_detects_changes_without_writing(self):
+        with sync_playwright() as playwright:
+            page = self.open_context(playwright).new_page()
+            page.goto(self.url)
+            self.unlock(page)
+            original = page.evaluate("localStorage.kr_vault")
+            for accounts, password, result in [
+                ([], "fixture-old-password", "Backup matches the open vault."),
+                ([{"id": "other", "issuer": "Other", "seed": "JBSWY3DPEHPK3PXP"}], "fixture-password",
+                 "Backup opened, but differs from the open vault."),
+            ]:
+                payload = page.evaluate("""async ({ accounts, password }) => {
+                    const params = await newVaultKey(await passwordKey(password));
+                    return buildExport({ accounts, backups: [] }, params);
+                }""", {"accounts": accounts, "password": password})
+                page.get_by_role("button", name="C", exact=True).click()
+                with page.expect_file_chooser() as chooser:
+                    page.get_by_role("button", name="Verify backup").click()
+                chooser.value.set_files({"name": "backup.json", "mimeType": "application/json",
+                                         "buffer": payload.encode()})
+                if password != "fixture-password":
+                    prompt = page.get_by_role("dialog", name="Verify backup")
+                    prompt.get_by_label("Export password").fill(password)
+                    prompt.get_by_role("button", name="Unlock export").click()
+                expect(page.get_by_role("status")).to_contain_text(result)
+                self.assertEqual(page.evaluate("localStorage.kr_vault"), original)
+                self.assertIsNone(page.evaluate("localStorage.getItem('kr_last_export')"))
+                expect(page.get_by_text("No accounts yet")).to_be_visible()
+
+    def test_oversized_plaintext_warns_password_protection_is_inactive(self):
+        with sync_playwright() as playwright:
+            page = self.open_context(playwright).new_page()
+            page.add_init_script("""localStorage.kr_accounts = JSON.stringify(
+                Array.from({ length: 501 }, (_, i) => ({
+                    id: String(i), issuer: 'Legacy', seed: 'JBSWY3DPEHPK3PXP',
+                }))
+            );""")
+            page.goto(self.url)
+            self.submit(page, "fixture-password")
+            expect(page.get_by_role("status")).to_contain_text("Legacy data is still plaintext.")
+            self.assertIsNone(page.evaluate("localStorage.getItem('kr_vault')"))
 
     def test_offline_reload_unlocks_saved_vault(self):
         with sync_playwright() as playwright:

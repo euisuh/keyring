@@ -95,5 +95,13 @@ interface Vault {
 | `keyring-screens.jsx` | `AccountRow` (live code display + tap-to-copy), `BackupCard`, `AddModal`, `AddBackupModal` |
 | `credential-app.jsx` | Redirects legacy credential URLs |
 | `tweaks-panel.jsx` | Floating tweaks panel — `useTweaks` hook, `TweakRadio`, `TweakColor`, drag to reposition |
-| `auth/app.py` | Flask: credential verification at `POST /keyring/api/auth`, health check at `GET /keyring/api/health` |
+| `auth/app.py` | Optional Flask service (Compose profile `legacy-auth`): credential verification at `POST /keyring/api/auth`, health check at `GET /keyring/api/health` |
 | `nginx.conf` | Route `/credential` + `/keyring/`, proxy `/keyring/api/` to auth container, cache static assets |
+
+### Backup verification
+
+**Verify backup** uses the encrypted import reader and password fallback to
+compare decrypted account and recovery records with the current session.
+Comparison includes record order and used recovery-code indexes. A backup
+with skipped accounts reports a difference. Verification never enters the
+replacement flow or updates the last-export marker.

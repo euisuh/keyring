@@ -34,3 +34,24 @@ test('CLI reads an encrypted backup and exports portable TOTP settings', async (
   assert.equal(denied.stdout, '');
   assert.match(denied.stderr, /Could not decrypt export/);
 });
+
+test('CLI exports colon-containing issuers and requires IDs for ambiguous names', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'keyring-cli-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'vault.json');
+  const first = { id: 'a', issuer: 'AWS: prod', account: 'alice:work', seed: 'JBSWY3DPEHPK3PXP' };
+  const second = { ...first, id: 'b', issuer: 'Example' };
+  const password = 'cli-test-fixture';
+  const params = await K.newVaultKey(await K.passwordKey(password));
+  await writeFile(path, await K.buildExport({ accounts: [first, second] }, params));
+  const cli = (...args) => spawnSync(process.execPath, ['bin/keyring.mjs', ...args, '--vault', path],
+    { input: password + '\n', encoding: 'utf8' });
+  const uris = cli('export-uris');
+  assert.equal(uris.status, 0, uris.stderr);
+  assert.deepEqual(uris.stdout.trim().split('\n').map((uri) => parseOtpAuth(uri).account), [first.account, second.account]);
+  assert.equal(parseOtpAuth(uris.stdout.split('\n')[0]).issuer, first.issuer);
+  const ambiguous = cli('code', first.account);
+  assert.equal(ambiguous.status, 1);
+  assert.equal(ambiguous.stdout, '');
+  assert.match(ambiguous.stderr, /Several accounts match/);
+});

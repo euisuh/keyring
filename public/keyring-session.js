@@ -66,6 +66,10 @@ async function loadVaultSession(storage, password, { oldPassword, confirmPasswor
     throw new Error('Password unchanged. Unlock with the original password and recover a smaller vault before changing it.');
   }
   if (!params) {
+    if (!readOnly && stored !== null) {
+      try { data = sessionCrypto.sanitizeImport(raw); }
+      catch { throw new Error('Vault was not rewritten because it contains invalid records. The original vault was preserved.'); }
+    }
     params = await sessionCrypto.newVaultKey(base);
     if (!readOnly) {
       snapshot = await saveVaultDraft(storage, stored, data, params, isActive, locks, legacyRecords);

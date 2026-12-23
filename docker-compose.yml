@@ -7,6 +7,7 @@ services:
       - "127.0.0.1:8088:80"
 
   keyring-auth:
+    profiles: [legacy-auth]
     build: ./auth
     image: ghcr.io/euisuh/keyring-auth:${KEYRING_VERSION:-latest}
     restart: unless-stopped

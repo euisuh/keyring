@@ -414,7 +414,7 @@ function AddBackupModal({ onClose, onSave }) {
               onChange={(e) => { setIssuer(e.target.value); setErr(''); }} />
           </Field>
           <Field label="Recovery codes" hint="one per line">
-            <textarea style={{ ...field, height: 140, resize: 'vertical', fontFamily: 'var(--font-mono)', fontSize: 13, letterSpacing: '.04em', lineHeight: 1.7 }}
+            <textarea spellCheck={false} autoCorrect="off" autoCapitalize="off" style={{ ...field, height: 140, resize: 'vertical', fontFamily: 'var(--font-mono)', fontSize: 13, letterSpacing: '.04em', lineHeight: 1.7 }}
               value={raw} placeholder={'8f2k-91xa\nq7w3-44mn\n0ab1-77cd'} onFocus={focus} onBlur={blur}
               onChange={(e) => { setRaw(e.target.value); setErr(''); }} />
           </Field>

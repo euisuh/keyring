@@ -194,3 +194,19 @@ test('encrypted legacy export offers selective recovery when a seed is invalid',
   ] }, params);
   assert.deepEqual(await K.readExport(exported, base), { ...data, encrypted: true, selective: true, skipped: 1 });
 });
+
+test('password rotation preserves ciphertext when any stored record is invalid', async () => {
+  const base = await K.passwordKey(oldPassword);
+  const params = await K.newVaultKey(base);
+  for (const raw of [
+    { ...data, accounts: [...data.accounts, { id: 'missing-seed' }] },
+    { ...data, backups: [{ ...data.backups[0], used: [2] }] },
+    { ...data, backups: [{ ...data.backups[0], codes: [Number.MAX_SAFE_INTEGER + 1] }] },
+  ]) {
+    const snapshot = JSON.stringify(await K.sealVault(raw, params));
+    const storage = fixture({ kr_vault: snapshot });
+    await assert.rejects(loadVaultSession(storage, newPassword, { oldPassword, confirmPassword: newPassword, locks }),
+      /original vault was preserved/);
+    assert.equal(storage.getItem('kr_vault'), snapshot);
+  }
+});
