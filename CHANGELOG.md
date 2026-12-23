@@ -9,6 +9,8 @@
 - Restrict demo vaults to sample data and display a persistent notice.
 - Package the authenticator parsers and a synthetic conformance corpus for npm.
 - Accept non-canonical Base32 pad bits and raw plus signs in Google transfer URIs.
+- Smoke-test both staged release architectures (amd64, arm64) before promotion.
+- Note: the `legacy-auth` service (`auth/`) gates nothing; the frontend never calls it.
 
 - Import Google Authenticator transfer QR codes locally and check migration
   fixtures with `npm run test:interop`.

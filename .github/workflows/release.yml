@@ -54,8 +54,11 @@ jobs:
           digest=$(jq -er '."containerimage.digest"' keyring.json)
           docker buildx imagetools inspect "$image@$digest"
           printf 'services:\n  keyring-nginx:\n    image: %s@%s\n' "$image" "$digest" > release-compose.yml
-          docker compose -f docker-compose.yml -f release-compose.yml up --no-build --pull always -d --wait
-          bash scripts/smoke.sh
+          for platform in linux/amd64 linux/arm64; do
+            DOCKER_DEFAULT_PLATFORM=$platform docker compose -f docker-compose.yml -f release-compose.yml up --no-build --pull always -d --wait
+            bash scripts/smoke.sh
+            docker compose -f docker-compose.yml -f release-compose.yml down -v
+          done
       - name: Promote verified image digest
         run: |
           for tag in "$GITHUB_REF_NAME" latest; do
