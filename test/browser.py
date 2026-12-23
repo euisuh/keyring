@@ -14,6 +14,15 @@ import unittest
 from playwright.sync_api import expect, sync_playwright
 
 
+def until(page, check, arg=None):
+    # wait_for_function only waits for a returned Promise to settle, not for it to resolve
+    # truthy, so poll inside the page for conditions that are async.
+    page.wait_for_function(
+        f"async (arg) => {{ const check = {check}; while (!(await check(arg))) await new Promise((r) => setTimeout(r, 50)); return true; }}",
+        arg=arg,
+    )
+
+
 class RebuildRequestHandler(SimpleHTTPRequestHandler):
     def end_headers(self):
         # Keep the HTTP cache from supplying a shell from before the rebuild.
@@ -97,7 +106,7 @@ class BrowserTest(unittest.TestCase):
             page.clock.fast_forward(30_001)
             self.assertEqual(other.evaluate("navigator.clipboard.readText()"), "94287082")
             page.bring_to_front()
-            page.wait_for_function("navigator.clipboard.readText().then(text => text === '')")
+            until(page, "async () => (await navigator.clipboard.readText()) === ''")
             cdp.detach()
             other.close()
 
@@ -422,7 +431,7 @@ class BrowserTest(unittest.TestCase):
             expect(dialog).to_have_count(0)
             expect(page.get_by_text("Recovery 500", exact=True)).to_be_visible()
             expect(page.get_by_text("Recovery 0", exact=True)).to_have_count(0)
-            page.wait_for_function("""async () => {
+            until(page, """async () => {
                 const opened = await openVault(localStorage.kr_vault, await passwordKey('fixture-password'));
                 return opened.data.backups[0]?.codes.join() === 'code-100' &&
                     opened.data.backups[0]?.used.join() === '0';
@@ -578,15 +587,15 @@ class BrowserTest(unittest.TestCase):
                         const worker = await navigator.serviceWorker.ready;
                         await worker.update();
                     }""")
-                    page.wait_for_function("navigator.serviceWorker.getRegistration().then((worker) => !!worker.waiting)")
+                    until(page, "async () => !!(await navigator.serviceWorker.getRegistration()).waiting")
                     for current in context.pages:
                         current.close()
                     # Wait for the waiting worker to take over from a page outside its
                     # scope; navigating into scope first can race and serve the old shell.
                     page = context.new_page()
                     page.goto(url.removesuffix("keyring/"))
-                    page.wait_for_function("navigator.serviceWorker.getRegistration('./keyring/').then((worker) => !worker.waiting && worker.active?.state === 'activated')")
-                    page.wait_for_function("(old) => caches.keys().then((keys) => keys.length === 1 && keys[0] !== old)", arg=old_cache)
+                    until(page, "async () => { const worker = await navigator.serviceWorker.getRegistration('./keyring/'); return !worker.waiting && worker.active?.state === 'activated'; }")
+                    until(page, "async (old) => { const keys = await caches.keys(); return keys.length === 1 && keys[0] !== old; }", old_cache)
                     page.goto(url)
                     context.set_offline(True)
                     self.assertTrue(page.reload().from_service_worker)
