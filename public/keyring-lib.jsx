@@ -18,6 +18,18 @@ function hashCode(seed, step) {
 const PERIOD = 30;
 function nowStep(period = PERIOD) { return Math.floor(Date.now() / 1000 / period); }
 function secondsLeft(period = PERIOD) { return period - (Math.floor(Date.now() / 1000) % period); }
+/* copySecret — copy, then clear the clipboard after 30s if it still holds the
+   copied value. Silent when clipboard read is denied. Throws if the copy fails. */
+const CLIPBOARD_CLEAR_MS = 30000;
+let clipboardTimer;
+async function copySecret(text) {
+  await navigator.clipboard.writeText(text);
+  clearTimeout(clipboardTimer);
+  clipboardTimer = setTimeout(async () => {
+    try { if (await navigator.clipboard.readText() === text) await navigator.clipboard.writeText(''); }
+    catch {}
+  }, CLIPBOARD_CLEAR_MS);
+}
 function fmtCode(c) { const half = c.length / 2; return c.slice(0, half) + ' ' + c.slice(half); }
 
 /* useClock — shared tick. Returns global 30s step/left plus a stepFor(period)
@@ -201,7 +213,7 @@ const SEED_BACKUP = [
 ];
 
 Object.assign(window, {
-  hashCode, realTotp, isBase32, nowStep, secondsLeft, fmtCode, useClock, PERIOD,
+  hashCode, realTotp, isBase32, nowStep, secondsLeft, fmtCode, copySecret, useClock, PERIOD,
   Tile, Icon, I, Logo, Countdown, useToast, Toast, autoTone,
   TILE_PRESETS, SEED_ACCOUNTS, SEED_BACKUP,
 });

@@ -83,10 +83,12 @@ through browser history requires another unlock.
   after confirmation. If its password has changed, export the draft and
   import it with the password used to seal it.
 
-- To migrate from Aegis, choose an unencrypted JSON export and open it through
-  **Import vault**. Keyring validates the entire file before asking to replace
-  the current vault. Only TOTP entries are supported. Export your current vault
-  first and delete the plaintext Aegis file after importing.
+- To migrate from Aegis or 2FAS, choose an unencrypted JSON export and open it
+  through **Import vault**. Keyring validates the file before asking to replace
+  the current vault. Only TOTP entries are imported; HOTP and Steam entries are
+  skipped and the confirmation prompt shows how many. Encrypted 2FAS backups are
+  not supported. Export your current vault first and delete the plaintext file
+  after importing.
   [Aegis vault format](https://github.com/beemdevelopment/Aegis/blob/master/docs/vault.md)
 
 ### Command-line access
@@ -249,7 +251,7 @@ public/
     index.html          # Legacy credential URL
   keyring-crypto.jsx    # Vault envelope: PBKDF2 + AES-GCM, import/export (plain JS, Node-testable)
   keyring-totp.js       # Base32, RFC 6238, and provisioning URIs
-  keyring-lib.jsx       # Shared icons and components
+  keyring-lib.jsx       # Shared icons, components, clipboard auto-clear
   keyring-app.jsx       # Root vault app — auth routing, account list, vault persistence
   keyring-screens.jsx   # AccountRow, BackupCard, AddModal, AddBackupModal
   credential-app.jsx    # Redirects legacy credential URLs
@@ -268,6 +270,7 @@ package.json / package-lock.json
 .env.example
 test/
   vault-crypto.test.js  # node --test
+  lib.test.js           # Period math and clipboard clearing
   totp.test.js          # RFC vectors and provisioning
   csp.test.js           # CSP header + script-tag checks
 docs/

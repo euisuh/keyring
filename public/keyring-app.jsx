@@ -347,8 +347,9 @@ function App() {
       setSelection(imported);
       return;
     }
-    const { accounts: accs, backups: bkps, encrypted } = imported;
-    const note = encrypted ? '' : ' This file is unencrypted; delete it after importing.';
+    const { accounts: accs, backups: bkps, encrypted, unsupported } = imported;
+    const note = (encrypted ? '' : ' This file is unencrypted; delete it after importing.') +
+      (unsupported ? ` ${unsupported} non-TOTP entries (HOTP, Steam) will be skipped.` : '');
     if (window.confirm(`Import ${accs.length} accounts? This replaces your current vault.${note}`)) {
       changeVault({ accounts: accs, backups: bkps }, `Imported ${accs.length} accounts`, { replace: true });
     }

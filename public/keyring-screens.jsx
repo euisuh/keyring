@@ -31,7 +31,7 @@ function AccountRow({ acc, compact, onCopy, onFav, onEdit, onDelete,
 
   const tap = async () => {
     if (!code || stepFor(period) !== step) return;
-    try { await navigator.clipboard.writeText(code); }
+    try { await copySecret(code); }
     catch { onCopyError(); return; }
     setFlash(true); setTimeout(() => setFlash(false), 320);
     onCopy(acc.issuer, code);
@@ -156,7 +156,7 @@ function BackupCard({ b, onToggleUsed, onCopyError }) {
             return (
               <button key={i} onClick={async () => {
                 if (!used) {
-                  try { await navigator.clipboard.writeText(c); }
+                  try { await copySecret(c); }
                   catch { onCopyError(); return; }
                 }
                 onToggleUsed(b.id, i, c, !used);

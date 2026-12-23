@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Clear copied codes from the clipboard after 30 seconds if unchanged.
+- Skip non-TOTP Aegis entries instead of failing the import, and import
+  plaintext 2FAS TOTP backups.
+- Upgrade the legacy auth service to Gunicorn 27.0.1.
 - Confirm new vault passwords and show reminders to download an encrypted backup.
 - Recover valid accounts and individual recovery codes from legacy encrypted backups.
 - Read encrypted exports and migrate accounts with the offline CLI.

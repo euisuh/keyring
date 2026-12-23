@@ -206,14 +206,22 @@ function normalizeImport(file) {
     if (file.header.slots != null || !Array.isArray(file.db?.entries)) {
       throw new Error('Use an unencrypted Aegis JSON export.');
     }
-    return { accounts: file.db.entries.map((entry) => {
-      if (entry?.type !== 'totp' || !entry.info) throw new Error('Aegis import supports TOTP entries only.');
-      return {
-        id: entry.uuid, issuer: entry.issuer || entry.name, account: entry.name,
-        seed: entry.info.secret, algorithm: entry.info.algo, digits: entry.info.digits,
-        period: entry.info.period, fav: entry.favorite,
-      };
-    }) };
+    // HOTP, Steam and other types cannot be represented; skip them and report the count.
+    const totp = file.db.entries.filter((entry) => entry?.type === 'totp' && entry.info);
+    return { unsupported: file.db.entries.length - totp.length, accounts: totp.map((entry) => ({
+      id: entry.uuid, issuer: entry.issuer || entry.name, account: entry.name,
+      seed: entry.info.secret, algorithm: entry.info.algo, digits: entry.info.digits,
+      period: entry.info.period, fav: entry.favorite,
+    })) };
+  }
+  // 2FAS plaintext backup. Encrypted ones (servicesEncrypted) are not supported.
+  if (Array.isArray(file.services) && file.schemaVersion !== undefined && file.servicesEncrypted === undefined) {
+    const totp = file.services.filter((entry) => entry && typeof entry.secret === 'string' &&
+      (entry.otp?.tokenType ?? 'TOTP').toUpperCase() === 'TOTP');
+    return { unsupported: file.services.length - totp.length, accounts: totp.map((entry) => ({
+      issuer: entry.otp?.issuer || entry.name, account: entry.otp?.account || entry.otp?.label || entry.name,
+      seed: entry.secret, algorithm: entry.otp?.algorithm, digits: entry.otp?.digits, period: entry.otp?.period,
+    })) };
   }
   return file;
 }
@@ -254,7 +262,8 @@ async function readExport(text, baseKey, fallbackPassword) {
   if (![undefined, 1].includes(file.version) || file.format !== undefined || file.vault !== undefined) {
     throw new Error('Unsupported export format');
   }
-  return { ...sanitizeImport(normalizeImport(file)), encrypted: false };
+  const { unsupported, ...plain } = normalizeImport(file);
+  return { ...sanitizeImport(plain), encrypted: false, ...(unsupported ? { unsupported } : {}) };
 }
 
 function isVaultLimit(error) {

@@ -98,14 +98,32 @@ test('import validates seeds and used indexes before replacement', async () => {
   }
 });
 
-test('Aegis plaintext import preserves TOTP settings and rejects unsupported entries', async () => {
+test('Aegis plaintext import preserves TOTP settings and skips unsupported entries', async () => {
   const entry = { type: 'totp', uuid: 'aegis-01', issuer: 'Example', name: 'alice', favorite: true,
     info: { secret: account.seed, algo: 'SHA512', digits: 8, period: 60 } };
   const file = { version: 1, header: { slots: null, params: null }, db: { version: 4, entries: [entry] } };
   assert.deepEqual((await K.readExport(JSON.stringify(file))).accounts[0],
     { ...account, id: entry.uuid, fav: true, algorithm: 'SHA512', digits: 8, period: 60 });
-  file.db.entries.push({ ...entry, type: 'hotp' });
-  await assert.rejects(K.readExport(JSON.stringify(file)), /TOTP entries only/);
+  file.db.entries.push({ ...entry, uuid: 'aegis-02', type: 'hotp' }, { ...entry, uuid: 'aegis-03', type: 'steam' });
+  const mixed = await K.readExport(JSON.stringify(file));
+  assert.equal(mixed.accounts.length, 1);
+  assert.equal(mixed.unsupported, 2);
+});
+
+test('2FAS plaintext import keeps TOTP entries and counts the rest', async () => {
+  const otp = { issuer: 'Example', account: 'alice', digits: 8, period: 60, algorithm: 'SHA256', tokenType: 'TOTP' };
+  const file = { schemaVersion: 4, services: [
+    { name: 'Example', secret: account.seed, otp },
+    { name: 'Steam', secret: account.seed, otp: { ...otp, tokenType: 'STEAM' } },
+    { name: 'Counter', secret: account.seed, otp: { ...otp, tokenType: 'HOTP' } },
+  ] };
+  const imported = await K.readExport(JSON.stringify(file));
+  assert.equal(imported.unsupported, 2);
+  assert.equal(imported.accounts.length, 1);
+  assert.deepEqual(
+    [imported.accounts[0].issuer, imported.accounts[0].account, imported.accounts[0].algorithm, imported.accounts[0].digits, imported.accounts[0].period],
+    ['Example', 'alice', 'SHA256', 8, 60]);
+  await assert.rejects(K.readExport(JSON.stringify({ ...file, servicesEncrypted: 'x' })), /Unsupported export format|Invalid/);
 });
 
 test('legacy migration leaves invalid secrets and used indexes unchanged', async () => {
