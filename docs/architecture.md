@@ -103,5 +103,6 @@ interface Vault {
 **Verify backup** uses the encrypted import reader and password fallback to
 compare decrypted account and recovery records with the current session.
 Comparison includes record order and used recovery-code indexes. A backup
-with skipped accounts reports a difference. Verification never enters the
-replacement flow or updates the last-export marker.
+with skipped accounts reports a difference. A match records a timestamp and
+the fingerprint of the saved ciphertext in `kr_last_verified_backup`. Verification
+leaves the saved vault unchanged. Downloads leave the marker untouched.

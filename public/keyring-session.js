@@ -2,8 +2,8 @@
 const sessionCrypto = typeof module !== 'undefined' && module.exports ? require('./keyring-crypto.jsx') : KeyringCrypto;
 
 const MIN_VAULT_PASSWORD = 10;
-const unreadableVault = (stored, message = 'Stored vault is unreadable.') =>
-  Object.assign(new Error(message), { unreadable: stored });
+const unreadableVault = (stored, salt, message = 'Stored vault is unreadable.') =>
+  Object.assign(new Error(message), { unreadable: stored, salt });
 
 async function loadVaultSession(storage, password, { oldPassword, confirmPassword, reset, isActive, locks } = {}) {
   const validateNewPassword = () => {
@@ -24,7 +24,7 @@ async function loadVaultSession(storage, password, { oldPassword, confirmPasswor
     try {
       opened = await sessionCrypto.openVault(stored, unlockBase, salt, sessionCrypto.MAX_RECOVERY_BYTES);
     } catch (error) {
-      if (error.name !== 'OperationError') throw unreadableVault(stored);
+      if (error.name !== 'OperationError') throw unreadableVault(stored, salt);
       if (reset) {
         const text = await reset(stored, salt);
         let file;
@@ -64,7 +64,7 @@ async function loadVaultSession(storage, password, { oldPassword, confirmPasswor
   }
   catch (error) {
     if (stored !== null) {
-      throw unreadableVault(stored, 'Vault contains invalid records. The original vault was preserved.');
+      throw unreadableVault(stored, salt, 'Vault contains invalid records. The original vault was preserved.');
     }
     throw error;
   }

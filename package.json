@@ -3,7 +3,8 @@
   "private": true,
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "test:interop": "node --test test/totp.test.js test/vault-crypto.test.js test/migration.test.js test/cli.test.js"
   },
   "devDependencies": {
     "esbuild": "0.25.10",

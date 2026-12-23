@@ -71,12 +71,14 @@ through browser history requires another unlock.
   codes from oversized sets. Verified legacy plaintext is removed after an
   encrypted replacement saves. Oversized legacy plaintext remains unprotected
   until that replacement saves. If the stored vault is unreadable, download its
-  raw ciphertext from the unlock screen.
+  recovery file from the unlock screen. In a separate vault, use **Import vault**
+  with that file and the original password to recover any valid entries.
 - To rehearse recovery, choose **Verify backup** in the vault menu and select
   an encrypted Keyring backup. Enter its password if prompted. Keyring checks
   whether the backup opens and whether its ordered account and recovery records,
-  including used-code state, match the open vault. Verification leaves browser
-  storage and the open vault intact.
+  including used-code state, match the open vault. A verified match clears the
+  reminder for that saved vault for seven days or until the next saved edit.
+  Verification leaves the vault contents intact. A download alone keeps the reminder visible.
 - Keyring auto-locks after five idle or hidden minutes by default. After
   unlocking again, use **Restore draft**, **Export draft**, or **Discard draft**
   for failed writes retained at timeout. Restoring replaces the current vault
@@ -94,6 +96,11 @@ through browser history requires another unlock.
   record or a backup with no supported TOTP entries stops the import. Export
   your current vault first and delete the plaintext file after importing.
   [Aegis vault format](https://github.com/beemdevelopment/Aegis/blob/master/docs/vault.md)
+
+- To migrate from Google Authenticator, open **Add account** and scan a transfer
+  QR, upload its image, or paste an `otpauth-migration://` URI. Confirm each QR
+  in the export. Keyring appends supported TOTP accounts and skips duplicates.
+  Keep transfer QR codes private because they contain plaintext seeds.
 
 ### Command-line access
 
@@ -228,7 +235,8 @@ period. GitHub Actions also builds both images, runs `nginx -t`, and checks the
 Compose health, redirect, and auth responses (200, 401, 429). [RFC 6238](https://www.rfc-editor.org/rfc/rfc6238.html) · [Key URI Format](https://github.com/google/google-authenticator/wiki/Key-Uri-Format)
 
 The [authenticator compatibility report](docs/interoperability.md) lists
-reproducible migration checks and links to synthetic fixtures.
+reproducible migration checks and links to synthetic fixtures. Run the offline
+corpus with `npm run test:interop` after installing dependencies.
 
 The Playwright smoke test exercises unlock, one-click URI provisioning, reload,
 RFC-vector display and clipboard copy, import replacement, and auto-lock.

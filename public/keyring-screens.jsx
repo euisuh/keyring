@@ -181,7 +181,7 @@ function BackupCard({ b, onToggleUsed, onCopyError }) {
 }
 
 /* ═══════════════════════════ ADD / EDIT SHEET ═══════════════════════════ */
-function AddModal({ onClose, onSave, initial }) {
+function AddModal({ onClose, onSave, onMigration, initial }) {
   const editing = !!initial;
   const [issuer, setIssuer] = uS(initial?.issuer || '');
   const [account, setAccount] = uS(initial && initial.account !== '—' ? initial.account : '');
@@ -198,7 +198,15 @@ function AddModal({ onClose, onSave, initial }) {
 
   const provision = (text) => {
     try {
-      const { issuer, account, seed, ...settings } = parseOtpAuth(text, initial);
+      if (/^otpauth-migration:/i.test(text.trim())) {
+        if (!onMigration) throw new Error('Open Add account to import migration QR codes.');
+        const batch = parseGoogleMigration(text);
+        const part = batch.batchSize > 1 ? ` from QR ${batch.batchIndex + 1} of ${batch.batchSize}` : '';
+        const skipped = batch.unsupported ? ` ${batch.unsupported} unsupported entries will be skipped.` : '';
+        if (window.confirm(`Import ${batch.accounts.length} TOTP accounts${part}?${skipped}`)) onMigration(batch.accounts);
+        return;
+      }
+      const { issuer, account, seed, ...settings } = parseOtpAuth(text);
       setIssuer(issuer);
       setAccount(account);
       setSecret(seed);
@@ -259,9 +267,13 @@ function AddModal({ onClose, onSave, initial }) {
   }, [camera]);
 
   const save = () => {
-    if (/^otpauth(?:-migration)?:/i.test(secret.trim())) {
+    if (/^otpauth-migration:/i.test(secret.trim())) {
+      provision(secret);
+      return;
+    }
+    if (/^otpauth:/i.test(secret.trim())) {
       try {
-        const entry = parseOtpAuth(secret, initial);
+        const entry = parseOtpAuth(secret);
         entry.issuer = issuer.trim() || entry.issuer;
         entry.account = account.trim() || entry.account;
         onSave({ id: initial?.id || crypto.randomUUID(), ...entry, tone: initial?.tone || autoTone(entry.issuer), fav: initial?.fav || false });
@@ -464,7 +476,9 @@ function UnlockForm({ onUnlock, onDemo, notice, creating, onDownloadUnreadable }
     } catch (error) {
       if (!controller.signal.aborted) {
         setError(error.message);
-        setUnreadable(error.unreadable ?? null);
+        setUnreadable(error.unreadable === undefined ? null : {
+          format: 'keyring-local-recovery', version: 1, vault: error.unreadable, salt: error.salt,
+        });
         if (error.unreadable !== undefined) setRecovery(false);
         else if (error.recovery) setRecovery(true);
       }

@@ -254,6 +254,91 @@ class BrowserTest(unittest.TestCase):
             page.get_by_role("button", name="Edit secret").click()
             expect(page.get_by_text("SHA512 · 8 digits · 60s")).to_be_visible()
 
+    def test_replacement_provisioning_resets_otp_defaults(self):
+        with sync_playwright() as playwright:
+            page = self.open_context(playwright).new_page()
+            page.goto(self.url)
+            self.unlock(page)
+            page.get_by_title("Add account").click()
+            secret = page.get_by_placeholder("JBSW Y3DP EHPK 3PXP")
+            secret.fill("otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&algorithm=SHA512&digits=8&period=60")
+            page.get_by_role("button", name="Add to vault").click()
+            expect(page.get_by_text("Example added", exact=True)).to_be_visible()
+            page.get_by_title("More").click()
+            page.get_by_role("button", name="Edit secret").click()
+            secret.fill("otpauth://totp/Example:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
+            page.get_by_role("button", name="Save changes").click()
+            expect(page.get_by_text("Example updated", exact=True)).to_be_visible()
+            page.get_by_title("More").click()
+            page.get_by_role("button", name="Edit secret").click()
+            expect(page.get_by_text("SHA1 · 6 digits · 30s")).to_be_visible()
+
+    def test_google_authenticator_import_appends_batches_without_duplicates(self):
+        uris = Path("test/fixtures/interop/google-authenticator.txt").read_text().splitlines()
+        with sync_playwright() as playwright:
+            page = self.open_context(playwright).new_page()
+            page.goto(self.url)
+            self.unlock(page)
+            for uri, message, confirmation in [
+                (uris[0], "Imported 1 accounts", "QR 1 of 2"),
+                (uris[1], "Imported 1 accounts", "QR 2 of 2"),
+                (uris[0], "These accounts are already in the vault", "QR 1 of 2"),
+            ]:
+                page.get_by_title("Add account").click()
+                page.get_by_placeholder("JBSW Y3DP EHPK 3PXP").fill(uri)
+
+                def accept(dialog):
+                    self.assertIn(confirmation, dialog.message)
+                    dialog.accept()
+
+                page.once("dialog", accept)
+                page.get_by_role("button", name="Add to vault").click()
+                expect(page.get_by_text(message, exact=True)).to_be_visible()
+            page.reload()
+            self.unlock(page)
+            expect(page.get_by_text("Example", exact=True)).to_have_count(1)
+            expect(page.get_by_text("Other", exact=True)).to_have_count(1)
+
+    def test_unreadable_legacy_download_can_be_selectively_imported(self):
+        with sync_playwright() as playwright:
+            page = self.open_context(playwright).new_page()
+            page.goto(self.url)
+            original, salt = page.evaluate("""async () => {
+                const salt = crypto.getRandomValues(new Uint8Array(16));
+                const iv = crypto.getRandomValues(new Uint8Array(12));
+                const key = await deriveKey(await passwordKey('fixture-password'), salt, LEGACY_ITER);
+                const clear = { accounts: [
+                    { id: 'valid', issuer: 'Recovered', seed: 'JBSWY3DPEHPK3PXP' },
+                    { id: 'invalid', issuer: 'Broken', seed: 'invalid!' },
+                ] };
+                const text = new TextEncoder().encode(JSON.stringify(clear));
+                const sealed = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, text);
+                const vault = b64enc(new Uint8Array([...iv, ...new Uint8Array(sealed)]));
+                localStorage.kr_vault = vault;
+                localStorage.kr_salt = b64enc(salt);
+                return [vault, b64enc(salt)];
+            }""")
+            page.reload()
+            self.submit(page, "fixture-password")
+            expect(page.get_by_role("alert")).to_contain_text("Vault contains invalid records")
+            with page.expect_download() as recovery:
+                page.get_by_role("button", name="Download unreadable vault").click()
+            payload = recovery.value.path().read_bytes()
+            self.assertEqual(json.loads(payload), {
+                "format": "keyring-local-recovery", "version": 1, "vault": original, "salt": salt,
+            })
+            self.assertEqual(page.evaluate("localStorage.kr_vault"), original)
+            destination = self.open_context(playwright).new_page()
+            destination.goto(self.url)
+            self.unlock(destination)
+            self.import_file(destination, payload)
+            dialog = destination.get_by_role("dialog", name="Selective recovery")
+            expect(dialog).to_contain_text("1 accounts with invalid secrets were skipped")
+            dialog.get_by_label("Recovered —").check()
+            destination.once("dialog", lambda confirmation: confirmation.accept())
+            dialog.get_by_role("button", name="Import selected entries").click()
+            expect(destination.get_by_text("Recovered", exact=True)).to_be_visible()
+
     def test_oversized_export_can_restore_selected_accounts(self):
         with sync_playwright() as playwright:
             page = self.open_context(playwright).new_page()
@@ -302,6 +387,7 @@ class BrowserTest(unittest.TestCase):
             page.goto(self.url)
             self.unlock(page)
             original = page.evaluate("localStorage.kr_vault")
+            verified = None
             for accounts, password, result in [
                 ([], "fixture-old-password", "Backup matches the open vault."),
                 ([{"id": "other", "issuer": "Other", "seed": "JBSWY3DPEHPK3PXP"}], "fixture-password",
@@ -323,6 +409,12 @@ class BrowserTest(unittest.TestCase):
                 expect(page.get_by_role("status")).to_contain_text(result)
                 self.assertEqual(page.evaluate("localStorage.kr_vault"), original)
                 self.assertIsNone(page.evaluate("localStorage.getItem('kr_last_export')"))
+                marker = page.evaluate("JSON.parse(localStorage.kr_last_verified_backup)")
+                if verified is None:
+                    self.assertEqual(marker["fingerprint"], page.evaluate("vaultFingerprint(localStorage.kr_vault)"))
+                    verified = marker
+                else:
+                    self.assertEqual(marker, verified)
                 expect(page.get_by_text("No accounts yet")).to_be_visible()
 
     def test_oversized_plaintext_warns_password_protection_is_inactive(self):
@@ -364,16 +456,25 @@ class BrowserTest(unittest.TestCase):
             self.unlock(page)
             reminder = page.get_by_role("button", name="Download backup")
             expect(page.get_by_text("Persistent storage granted.", exact=False)).to_be_visible()
-            with page.expect_download():
+            with page.expect_download() as download:
                 reminder.click()
+            expect(reminder).to_be_visible()
+            self.assertIsNone(page.evaluate("localStorage.getItem('kr_last_verified_backup')"))
+            page.reload()
+            self.unlock(page)
+            expect(reminder).to_be_visible()
+            page.get_by_role("button", name="C", exact=True).click()
+            with page.expect_file_chooser() as chooser:
+                page.get_by_role("button", name="Verify backup").click()
+            chooser.value.set_files(download.value.path())
             expect(reminder).to_have_count(0)
             page.reload()
             self.unlock(page)
             expect(reminder).to_have_count(0)
             page.evaluate("""() => {
-                const marker = JSON.parse(localStorage.kr_last_export);
+                const marker = JSON.parse(localStorage.kr_last_verified_backup);
                 marker.at = Date.now() - 8 * 24 * 60 * 60 * 1000;
-                localStorage.kr_last_export = JSON.stringify(marker);
+                localStorage.kr_last_verified_backup = JSON.stringify(marker);
             }""")
             page.reload()
             self.unlock(page)

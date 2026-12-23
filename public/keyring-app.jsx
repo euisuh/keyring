@@ -59,7 +59,7 @@ function App() {
   const legacyRecords = React.useRef(undefined);
   const persistenceRequested = React.useRef(false);
   const [storageStatus, setStorageStatus] = React.useState('');
-  const [lastExport, setLastExport] = React.useState(0);
+  const [lastVerifiedBackup, setLastVerifiedBackup] = React.useState(0);
   const requestPersistence = async () => {
     if (persistenceRequested.current) return;
     persistenceRequested.current = true;
@@ -107,10 +107,10 @@ function App() {
     legacyRecords.current = result.legacyRecords;
     if (result.saved) void requestPersistence();
     try {
-      const marker = JSON.parse(localStorage.getItem('kr_last_export'));
+      const marker = JSON.parse(localStorage.getItem('kr_last_verified_backup'));
       if (Number.isFinite(marker?.at) && marker.fingerprint &&
           marker.fingerprint === await vaultFingerprint(result.snapshot) && options.isActive()) {
-        setLastExport(marker.at);
+        setLastVerifiedBackup(marker.at);
       }
     } catch {}
     if (!options.isActive()) return;
@@ -162,7 +162,7 @@ function App() {
       if (!isActive()) return;
       vaultLoaded.current = next;
       legacyRecords.current = undefined;
-      setLastExport(0);
+      setLastVerifiedBackup(0);
       void requestPersistence();
       pending.current = null;
       setReadOnly(false);
@@ -249,7 +249,7 @@ function App() {
       setTab('auth');
       setStale(false);
       setSaveStatus('');
-      setLastExport(0);
+      setLastVerifiedBackup(0);
       showToast('');
     });
     return true;
@@ -305,20 +305,12 @@ function App() {
   // v1 exports from older versions can still be imported.
   const exportVault = async () => {
     const session = active.current;
-    const snapshot = pending.current ? null : vaultLoaded.current;
     let text;
     try { text = await buildExport({ accounts, backups }, vaultParams.current); }
     catch { showToast('Export failed'); return; }
     if (active.current !== session) return;
     downloadVault(text);
-    showToast('Encrypted vault exported');
-    try {
-      const fingerprint = await vaultFingerprint(snapshot);
-      if (active.current !== session || snapshot !== vaultLoaded.current || pending.current) return;
-      const at = Date.now();
-      if (fingerprint) localStorage.setItem('kr_last_export', JSON.stringify({ at, fingerprint }));
-      setLastExport(at);
-    } catch {}
+    showToast('Encrypted backup download requested');
   };
   const importVault = async (text, unlock, oldPassword, verify = false) => {
     if (!unlock || active.current !== unlock) return;
@@ -344,6 +336,20 @@ function App() {
       }
       const current = sanitizeVault(latestVault.current, false);
       const matches = !skipped && JSON.stringify({ accounts, backups }) === JSON.stringify(current);
+      if (matches && !pending.current && !stale && !KR_DEMO) {
+        const snapshot = vaultLoaded.current;
+        try {
+          const fingerprint = await vaultFingerprint(snapshot);
+          if (active.current !== unlock || snapshot !== vaultLoaded.current || pending.current ||
+              localStorage.getItem('kr_vault') !== snapshot) return;
+          if (fingerprint) {
+            const at = Date.now();
+            localStorage.setItem('kr_last_verified_backup', JSON.stringify({ at, fingerprint }));
+            setLastVerifiedBackup(at);
+          }
+        } catch {}
+      }
+      if (active.current !== unlock) return;
       setVerification(matches ? 'Backup matches the open vault.' : 'Backup opened, but differs from the open vault.');
       return;
     }
@@ -398,6 +404,26 @@ function App() {
     }
   };
   const addAcc = (acc) => { if (updateAccounts([acc, ...accounts], `${acc.issuer} added`)) setAdding(false); };
+  const addMigratedAccounts = (entries) => {
+    const identity = ({ issuer, account, seed, algorithm = 'SHA1', digits = 6, period = 30 }) =>
+      JSON.stringify([issuer, account, seed.replace(/\s/g, '').replace(/=+$/, '').toUpperCase(), algorithm, digits, period]);
+    const current = latestVault.current;
+    if (!current) return;
+    const known = new Set(current.accounts.map(identity));
+    const added = entries.flatMap((entry) => {
+      const key = identity(entry);
+      if (known.has(key)) return [];
+      known.add(key);
+      return [{ ...entry, id: crypto.randomUUID(), tone: autoTone(entry.issuer) }];
+    });
+    if (!added.length) {
+      showToast('These accounts are already in the vault');
+      setAdding(false);
+    } else if (changeVault({ ...current, accounts: [...current.accounts, ...added] },
+      `Imported ${added.length} accounts`)) {
+      setAdding(false);
+    }
+  };
   const saveAcc = (acc) => {
     if (updateAccounts(accounts.map((x) => x.id === acc.id ? { ...x, ...acc } : x), `${acc.issuer} updated`)) setEditing(null);
   };
@@ -465,7 +491,7 @@ function App() {
   if (!user && KR_DEMO) return null;
   if (!user) return <UnlockForm notice={lockNotice} onDemo={handleGuestLogin}
     creating={hasNoStoredVault()}
-    onDownloadUnreadable={(raw) => downloadVault(raw, 'keyring-unreadable')}
+    onDownloadUnreadable={(raw) => downloadVault(JSON.stringify(raw), 'keyring-unreadable')}
     onUnlock={async (email, password, oldPassword, confirmPassword, reset, file) => {
       const attempt = {};
       active.current = attempt;
@@ -583,8 +609,8 @@ function App() {
 
       {!user.guest && <div aria-live="polite" style={{ padding: '8px 18px' }}>
         {storageStatus}{' '}
-        {(!lastExport || Date.now() - lastExport >= BACKUP_AGE_MS || pending.current || stale) &&
-          <>Keep an encrypted backup of this vault. <button onClick={exportVault}>Download backup</button></>}
+        {(!lastVerifiedBackup || Date.now() - lastVerifiedBackup >= BACKUP_AGE_MS || pending.current || stale) &&
+          <>Download an encrypted backup and use Verify backup in the vault menu. <button onClick={exportVault}>Download backup</button></>}
       </div>}
 
       {verification && <div role="status" style={{ padding: '8px 18px' }}>
@@ -679,7 +705,7 @@ function App() {
         <button type="button" onClick={() => setImportRetry(null)}>Cancel</button>
         {importRetry.error && <div role="alert">{importRetry.error}</div>}
       </form>}
-      {adding && <AddModal onClose={() => setAdding(false)} onSave={addAcc} />}
+      {adding && <AddModal onClose={() => setAdding(false)} onSave={addAcc} onMigration={addMigratedAccounts} />}
       {addingBackup && <AddBackupModal onClose={() => setAddingBackup(false)} onSave={addBk} />}
       {editing && <AddModal onClose={() => setEditing(null)} onSave={saveAcc} initial={editing} />}
       <Toast toast={toast} />

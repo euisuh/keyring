@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Import Google Authenticator transfer QR codes locally and check migration
+  fixtures with `npm run test:interop`.
+- Download unreadable vaults in the importable recovery format.
+- Use standard OTP defaults when replacing a provisioning URI.
+- Clear backup reminders only after verifying a matching encrypted backup.
+
 - Attempt to clear unchanged copied codes after 30 seconds when the tab has
   focus and the browser allows clipboard access.
 - Import plaintext Aegis and 2FAS backups, skipping unsupported OTP types
