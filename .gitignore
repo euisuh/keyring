@@ -2,7 +2,6 @@
 __pycache__/
 *.pyc
 *.pyo
-auth/data/
 data/
 app/
 .DS_Store

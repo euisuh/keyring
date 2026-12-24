@@ -147,6 +147,40 @@ class BrowserTest(unittest.TestCase):
             "name": "vault.json", "mimeType": "application/json", "buffer": payload,
         })
 
+    def test_camera_scan_offered_without_barcode_detector(self):
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                channel=os.getenv("KEYRING_TEST_BROWSER"),
+                args=["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"],
+            )
+            page = browser.new_context(permissions=["camera"]).new_page()
+            page.add_init_script("delete window.BarcodeDetector")
+            page.goto(self.url)
+            self.unlock(page)
+            page.get_by_title("Add account").click()
+            page.get_by_role("button", name="Scan QR with camera").click()
+            until(page, "() => { const v = document.querySelector('video'); return v && v.videoWidth > 0; }")
+            expect(page.get_by_text("Could not")).to_have_count(0)
+
+    def test_import_merge_keeps_existing_accounts(self):
+        with sync_playwright() as playwright:
+            page = self.open_context(playwright).new_page()
+            page.goto(self.url)
+            self.unlock(page)
+            page.get_by_title("Add account").click()
+            page.get_by_placeholder("JBSW Y3DP EHPK 3PXP").fill("otpauth://totp/Keep:alice?secret=JBSWY3DPEHPK3PXP&issuer=Keep")
+            page.get_by_role("button", name="Add to vault").click()
+            expect(page.get_by_text("Keep added", exact=True)).to_be_visible()
+            self.import_file(page, json.dumps({"version": 1, "accounts": [
+                {"issuer": "Keep", "account": "alice", "seed": "JBSWY3DPEHPK3PXP"},
+                {"issuer": "Added", "account": "bob", "seed": "GEZDGNBVGY3TQOJQ"},
+            ]}).encode())
+            dialog = page.get_by_role("dialog", name="Confirm vault action")
+            dialog.get_by_role("button", name="Merge", exact=True).click()
+            expect(page.get_by_text("Merged 1 new entries", exact=True)).to_be_visible()
+            expect(page.get_by_text("Keep", exact=True)).to_have_count(1)
+            expect(page.get_by_text("Added", exact=True)).to_have_count(1)
+
     def test_stale_write_retained_after_timed_lock(self):
         with sync_playwright() as playwright:
             context = self.open_context(playwright)
@@ -588,6 +622,10 @@ class BrowserTest(unittest.TestCase):
                         await worker.update();
                     }""")
                     until(page, "async () => !!(await navigator.serviceWorker.getRegistration()).waiting")
+                    # The waiting worker must be offered, and activate only on request.
+                    page.get_by_role("button", name="Update ready").click()
+                    expect(page.locator('meta[name="rebuild"]')).to_have_attribute("content", "second")
+                    until(page, "async () => !(await navigator.serviceWorker.getRegistration()).waiting")
                     for current in context.pages:
                         current.close()
                     # Wait for the waiting worker to take over from a page outside its

@@ -102,4 +102,30 @@ function updateRecoveryUse(data, id, index, code, used) {
   };
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { loadVaultSession, saveVaultDraft, updateRecoveryUse };
+// Append incoming accounts/backups that are not already in `current`. Existing entries keep their IDs and order.
+function mergeVault(current, incoming, newId = () => crypto.randomUUID()) {
+  const accountKey = ({ issuer, account, seed, algorithm = 'SHA1', digits = 6, period = 30 }) =>
+    JSON.stringify([issuer, account, seed.replace(/\s/g, '').replace(/=+$/, '').toUpperCase(), algorithm, digits, period]);
+  const backupKey = ({ issuer, codes }) => JSON.stringify([issuer, codes.map(String)]);
+  const ids = new Set([...current.accounts, ...current.backups].map((entry) => entry.id));
+  const append = (existing, extra, key) => {
+    const known = new Set(existing.map(key));
+    const added = (extra ?? []).flatMap((entry) => {
+      const k = key(entry);
+      if (known.has(k)) return [];
+      known.add(k);
+      const id = typeof entry.id === 'string' && !ids.has(entry.id) ? entry.id : newId();
+      ids.add(id);
+      return [{ ...entry, id }];
+    });
+    return added;
+  };
+  const accounts = append(current.accounts, incoming.accounts, accountKey);
+  const backups = append(current.backups, incoming.backups, backupKey);
+  return {
+    data: { ...current, accounts: [...current.accounts, ...accounts], backups: [...current.backups, ...backups] },
+    added: accounts.length + backups.length,
+  };
+}
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { loadVaultSession, saveVaultDraft, updateRecoveryUse, mergeVault };

@@ -96,12 +96,22 @@ function App() {
   const [importRetry, setImportRetry] = React.useState(null);
   const [toast, showToast] = useToast();
   const [confirmation, setConfirmation] = React.useState(null);
+  const [update, setUpdate] = React.useState(null);
+  React.useEffect(() => {
+    const onUpdate = (event) => setUpdate(event.detail);
+    window.addEventListener('kr-update', onUpdate);
+    return () => window.removeEventListener('kr-update', onUpdate);
+  }, []);
+  const applyUpdate = () => {
+    if (pending.current) { showToast('Resolve the pending save first'); return; }
+    navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true });
+    update.postMessage('skip-waiting');
+  };
   const [recovery, setRecovery] = React.useState(null);
-  const confirm = (message, run) => {
+  const confirm = (message, run, alt) => {
     const session = active.current;
-    if (session) setConfirmation({ message, run: () => {
-      if (active.current === session) run();
-    } });
+    const guard = (fn) => () => { if (active.current === session) fn(); };
+    if (session) setConfirmation({ message, run: guard(run), alt: alt && { label: alt.label, run: guard(alt.run) } });
   };
 
   const handleLogin = async (email, pw, options) => {
@@ -370,9 +380,15 @@ function App() {
     const { accounts: accs, backups: bkps, encrypted, unsupported } = imported;
     const note = (encrypted ? '' : ' This file is unencrypted; delete it after importing.') +
       (unsupported ? ` ${unsupported} non-TOTP entries (HOTP, Steam) will be skipped.` : '');
-    confirm(`Import ${accs.length} accounts? This replaces your current vault.${note}`, () => {
+    confirm(`Import ${accs.length} accounts? This replaces your current vault. Merge keeps it and adds only new entries.${note}`, () => {
       changeVault({ accounts: accs, backups: bkps }, `Imported ${accs.length} accounts`, { replace: true });
-    });
+    }, { label: 'Merge', run: () => {
+      const current = latestVault.current;
+      if (!current) return;
+      const { data, added } = mergeVault(current, { accounts: accs, backups: bkps });
+      if (!added) showToast('These entries are already in the vault');
+      else changeVault(data, `Merged ${added} new entries`);
+    } });
   };
 
   const handleImportFile = async (event) => {
@@ -415,22 +431,14 @@ function App() {
   };
   const addAcc = (acc) => { if (updateAccounts([acc, ...accounts], `${acc.issuer} added`)) setAdding(false); };
   const addMigratedAccounts = (entries) => {
-    const identity = ({ issuer, account, seed, algorithm = 'SHA1', digits = 6, period = 30 }) =>
-      JSON.stringify([issuer, account, seed.replace(/\s/g, '').replace(/=+$/, '').toUpperCase(), algorithm, digits, period]);
     const current = latestVault.current;
     if (!current) return;
-    const known = new Set(current.accounts.map(identity));
-    const added = entries.flatMap((entry) => {
-      const key = identity(entry);
-      if (known.has(key)) return [];
-      known.add(key);
-      return [{ ...entry, id: crypto.randomUUID(), tone: autoTone(entry.issuer) }];
-    });
-    if (!added.length) {
+    const incoming = entries.map((entry) => ({ ...entry, id: crypto.randomUUID(), tone: autoTone(entry.issuer) }));
+    const { data, added } = mergeVault(current, { accounts: incoming });
+    if (!added) {
       showToast('These accounts are already in the vault');
       setAdding(false);
-    } else if (changeVault({ ...current, accounts: [...current.accounts, ...added] },
-      `Imported ${added.length} accounts`)) {
+    } else if (changeVault(data, `Imported ${added} accounts`)) {
       setAdding(false);
     }
   };
@@ -728,6 +736,7 @@ function App() {
       {editing && <AddModal onClose={() => setEditing(null)} onSave={saveAcc} initial={editing} />}
       {confirmation && <VaultConfirmation confirmation={confirmation} onClose={() => setConfirmation(null)} />}
       <Toast toast={toast} />
+      {update && <button onClick={applyUpdate} style={{ position: 'fixed', left: 12, bottom: 12, zIndex: 50 }}>Update ready — reload</button>}
       {panel}
 
       <style>{`
@@ -749,6 +758,7 @@ function VaultConfirmation({ confirmation, onClose }) {
     style={{ maxWidth: 'min(420px, 90vw)', background: 'var(--surface)', color: 'var(--text)', border: '1px solid var(--border)', padding: 18 }}>
     <p>{confirmation.message}</p>
     <button autoFocus onClick={onClose}>Cancel</button>{' '}
+    {confirmation.alt && <><button onClick={() => { onClose(); confirmation.alt.run(); }}>{confirmation.alt.label}</button>{' '}</>}
     <button onClick={() => { onClose(); confirmation.run(); }}>Confirm</button>
   </dialog>;
 }
@@ -885,7 +895,16 @@ function Empty({ query }) {
 
 (function () {
   try { sessionStorage.removeItem('kr_pending_auth'); } catch {}
-  navigator.serviceWorker?.register('./service-worker.js').catch((error) => {
+  const sw = navigator.serviceWorker;
+  sw?.register('./service-worker.js').then((registration) => {
+    const announce = () => {
+      if (registration.waiting && sw.controller) window.dispatchEvent(new CustomEvent('kr-update', { detail: registration.waiting }));
+    };
+    announce();
+    registration.addEventListener('updatefound', () => {
+      registration.installing?.addEventListener('statechange', announce);
+    });
+  }).catch((error) => {
     console.warn('Offline app setup failed', error);
   });
   const keyringRoot = ReactDOM.createRoot(document.getElementById('root'));

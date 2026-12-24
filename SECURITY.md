@@ -16,7 +16,6 @@ reproduce, and the impact you expect.
 | TOTP secrets, backup codes | `localStorage['kr_vault']` | AES-GCM-256 envelope (below) |
 | Vault password during unlock | Browser form and JS memory | Used locally for key derivation |
 | Derived vault key and PBKDF2 base key | JS memory (`useRef`) | Non-extractable `CryptoKey`s; dropped on sign-out or page navigation |
-| Optional legacy API credential | Server env `KEYRING_CREDENTIAL_HASH` | Identifier and salted scrypt verifier |
 | Failed saves at auto-lock | `localStorage['kr_vault_draft']` | AES-GCM-256 envelope per draft |
 | Export file | Wherever you save it | AES-GCM-256 envelope under the vault password |
 | Theme and layout settings | `localStorage['ej_theme']`, `['kr_tweaks']` | Plaintext, not sensitive |
@@ -56,8 +55,6 @@ file is unencrypted.
   iterations per guess. How long that takes depends on the strength of the password.
 - An export file that leaks. It is encrypted the same way as the stored vault.
 - Changes to the stored vault or an export file. AES-GCM authentication rejects them.
-- Online password guessing against `/keyring/api/auth`. nginx limits it to
-  10 requests per minute with a burst of 5.
 
 **What it does not protect against**
 
@@ -71,7 +68,7 @@ file is unencrypted.
   Styles allow `'unsafe-inline'` for inline layout rules.
 - **The server operator.** Vault passwords stay in the browser during normal use.
   An operator who can change the served scripts can capture future passwords
-  or decrypted data. Use a separate credential for the optional legacy API.
+  or decrypted data.
 - **Sharing an origin with other apps.** `localStorage` and `sessionStorage`
   are scoped per origin. Serve Keyring from its own origin, not next to other apps.
 - **Clipboard.** Keyring attempts to clear copied TOTP and backup codes after

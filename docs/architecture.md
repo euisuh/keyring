@@ -2,8 +2,7 @@
 
 ## Overview
 
-nginx serves the React frontend at `/keyring/` and proxies
-`/keyring/api/` to Flask. The browser stores and opens the vault locally.
+nginx serves the React frontend at `/keyring/`. The browser stores and opens the vault locally.
 
 ## Unlock flow
 
@@ -16,8 +15,7 @@ references. Auto-lock seals unsaved changes into encrypted draft storage when
 space is available. Browser history restoration reloads the unlock screen.
 
 The service worker caches the static app shell by build version. The legacy
-`/credential` URL redirects to `/keyring/`. The optional Flask API uses a
-separate scrypt verifier.
+`/credential` URL redirects to `/keyring/`.
 
 ## Vault crypto
 
@@ -97,8 +95,7 @@ interface Vault {
 | `keyring-screens.jsx` | `AccountRow` (live code display + tap-to-copy), `BackupCard`, `AddModal`, `AddBackupModal` |
 | `credential-app.jsx` | Redirects legacy credential URLs |
 | `tweaks-panel.jsx` | Floating tweaks panel — `useTweaks` hook, `TweakRadio`, `TweakColor`, drag to reposition |
-| `auth/app.py` | Optional Flask service (Compose profile `legacy-auth`): credential verification at `POST /keyring/api/auth`, health check at `GET /keyring/api/health` |
-| `nginx.conf` | Route `/credential` + `/keyring/`, proxy `/keyring/api/` to auth container, cache static assets |
+| `nginx.conf` | Route `/credential` + `/keyring/`, cache static assets |
 
 ### Backup verification
 

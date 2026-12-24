@@ -258,12 +258,26 @@ function AddModal({ onClose, onSave, onMigration, onConfirm, initial }) {
         if (stopped) { stream.getTracks().forEach((track) => track.stop()); return; }
         preview.srcObject = stream;
         await preview.play();
-        const detector = new BarcodeDetector({ formats: ['qr_code'] });
+        // Safari/iOS and Firefox lack BarcodeDetector; fall back to jsQR on a downscaled frame.
+        const detector = 'BarcodeDetector' in window ? new BarcodeDetector({ formats: ['qr_code'] }) : null;
+        const canvas = document.createElement('canvas');
+        const decode = async () => {
+          if (detector) return (await detector.detect(preview))[0]?.rawValue;
+          const { videoWidth: w, videoHeight: h } = preview;
+          if (!w || !h) return;
+          const scale = Math.min(1, 1000 / Math.max(w, h));
+          canvas.width = Math.round(w * scale);
+          canvas.height = Math.round(h * scale);
+          const context = canvas.getContext('2d', { willReadFrequently: true });
+          context.drawImage(preview, 0, 0, canvas.width, canvas.height);
+          const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+          return jsQR(pixels.data, pixels.width, pixels.height)?.data;
+        };
         const tick = async () => {
           try {
-            const [qr] = await detector.detect(preview);
+            const value = await decode();
             if (stopped) return;
-            if (qr) { provision(qr.rawValue); setCamera(false); }
+            if (value) { provision(value); setCamera(false); }
             else timer = setTimeout(tick, 250);
           } catch { if (!stopped) { setErr('Could not scan the QR code.'); setCamera(false); } }
         };
@@ -364,7 +378,7 @@ function AddModal({ onClose, onSave, onMigration, onConfirm, initial }) {
 
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
             <label>Import QR image <input type="file" accept="image/*" onChange={readQr} /></label>
-            {"BarcodeDetector" in window && <button type="button" onClick={() => setCamera(!camera)}>{camera ? 'Close camera' : 'Scan QR with camera'}</button>}
+            {navigator.mediaDevices?.getUserMedia && <button type="button" onClick={() => setCamera(!camera)}>{camera ? 'Close camera' : 'Scan QR with camera'}</button>}
           </div>
           {camera && <video ref={video} muted playsInline style={{ width: '100%', maxHeight: '22vh' }} />}
           {Object.keys(params).length > 0 && <span>{params.algorithm} · {params.digits} digits · {params.period}s</span>}

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Offer camera QR scanning wherever `getUserMedia` exists; browsers without
+  `BarcodeDetector` (Safari/iOS, Firefox) decode frames with the vendored jsQR.
+- Show "Update ready — reload" when a new service worker is waiting; activation
+  is blocked while a save is pending.
+- Add a Merge choice to backup imports: keeps existing entries, appends only new ones.
 - Open recoverable vaults read-only when legacy records are invalid or plaintext
   migration runs out of browser storage.
 - Dismiss confirmations on lock, attempt clipboard clearing immediately on
@@ -10,7 +15,9 @@
 - Package the authenticator parsers and a synthetic conformance corpus for npm.
 - Accept non-canonical Base32 pad bits and raw plus signs in Google transfer URIs.
 - Smoke-test both staged release architectures (amd64, arm64) before promotion.
-- Note: the `legacy-auth` service (`auth/`) gates nothing; the frontend never calls it.
+- Remove the unused `legacy-auth` Flask service (`auth/`), its nginx routes,
+  Compose profile, CI job and `KEYRING_CREDENTIAL_HASH`. The frontend never
+  called it. The `/credential` redirect stays.
 
 - Import Google Authenticator transfer QR codes locally and check migration
   fixtures with `npm run test:interop`.

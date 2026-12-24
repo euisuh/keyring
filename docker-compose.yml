@@ -6,16 +6,3 @@ services:
     ports:
       - "127.0.0.1:8088:80"
 
-  keyring-auth:
-    profiles: [legacy-auth]
-    build: ./auth
-    image: ghcr.io/euisuh/keyring-auth:${KEYRING_VERSION:-latest}
-    restart: unless-stopped
-    environment:
-      KEYRING_CREDENTIAL_HASH: ${KEYRING_CREDENTIAL_HASH:-}
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/keyring/api/health')"]
-      interval: 5s
-      timeout: 3s
-      retries: 5
-      start_period: 10s

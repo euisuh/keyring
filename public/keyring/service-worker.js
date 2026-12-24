@@ -10,6 +10,9 @@ self.addEventListener('install', (event) => {
   )));
 });
 
+// The app asks for activation only when no save is pending (see "Update ready").
+self.addEventListener('message', (event) => { if (event.data === 'skip-waiting') self.skipWaiting(); });
+
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys();

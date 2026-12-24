@@ -267,3 +267,20 @@ test('legacy plaintext remains exportable when storage has no room for ciphertex
   assert.equal(storage.getItem('kr_backups'), backups);
   assert.equal(storage.getItem('kr_vault'), null);
 });
+
+test('mergeVault keeps existing IDs and order, appends only new identities', () => {
+  const { mergeVault } = require('../public/keyring-session.js');
+  const fresh = { id: 'x2', issuer: 'Other', account: 'bob', seed: 'GEZDGNBVGY3TQOJQ', tone: 'blue', fav: false };
+  const dupe = { ...account, id: 'zz', seed: 'jbsw y3dp ehpk 3pxp==' };
+  const clash = { id: 'a1', issuer: 'Third', account: 'carol', seed: 'MFRGGZDFMZTWQ2LK', tone: 'blue', fav: false };
+  const backups = [data.backups[0], { id: 'b2', issuer: 'Other', tone: 'slate', codes: ['x'], used: [] }];
+  const { data: merged, added } = mergeVault(data, { accounts: [dupe, fresh, clash], backups }, () => 'new-id');
+  assert.equal(added, 3);
+  assert.deepEqual(merged.accounts.map((a) => a.id), ['a1', 'x2', 'new-id']);
+  assert.deepEqual(merged.backups.map((b) => b.id), ['b1', 'b2']);
+  assert.equal(merged.accounts[0], data.accounts[0]);
+  K.sanitizeVault(merged);
+  assert.equal(mergeVault(merged, merged).added, 0);
+  const full = { accounts: Array.from({ length: 500 }, (_, i) => ({ ...account, id: `f${i}`, seed: 'JBSWY3DPEHPK3PXQ', account: `u${i}` })), backups: [] };
+  assert.throws(() => K.sanitizeVault(mergeVault(full, { accounts: [fresh] }).data), /Too many/);
+});

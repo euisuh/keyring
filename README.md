@@ -44,7 +44,6 @@ Try the sample vault locally at `/keyring/?demo=1` after starting Keyring.
 | Frontend | HTML + React 18 UMD (vendored); JSX precompiled with esbuild at build time |
 | Styles | CSS custom properties (dark/light themes, accent theming) |
 | Crypto | `window.crypto.subtle` — PBKDF2, AES-GCM, and HMAC |
-| Legacy credential API | Optional Flask 3 + Gunicorn endpoint |
 | Server | nginx:alpine |
 | Container | Docker + Docker Compose |
 
@@ -161,22 +160,7 @@ and visit `http://localhost:8080/keyring/`. Once the Pages workflow is on
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `KEYRING_CREDENTIAL_HASH` | Optional legacy API verifier as `identifier:salt_hex:digest_hex` | Unset |
 | `KEYRING_VERSION` | Image tag for the web container | `latest` |
-
-### Optional legacy API
-
-The browser unlock flow uses a separate local password. If an integration
-still uses the credential endpoint, give it a dedicated password. Generate
-its scrypt verifier and configure `KEYRING_CREDENTIAL_HASH`. Build and start
-the optional API from source with the `legacy-auth` profile. Use the variable names in `.env.example`.
-
-```sh
-python3 scripts/credential-hash.py
-docker compose --profile legacy-auth up -d --build
-```
-
-With both services running, `GET /keyring/api/health` reports API health.
 
 ### Build step
 
@@ -211,15 +195,6 @@ send the CSP; nginx does.
 Open `http://localhost:8080/keyring/` to use the local vault.
 
 ## Tests
-
-The auth smoke tests cover the health endpoint, valid and rejected login,
-non-ASCII input, and a missing server credential:
-
-```bash
-python3 -m venv .venv
-.venv/bin/pip install --require-hashes -r auth/requirements.txt
-cd auth && ../.venv/bin/python -m unittest -v
-```
 
 The Node tests (Node 22, dependencies installed via npm) cover vault crypto (v2 round-trip,
 legacy vault decryption, wrong password, IV uniqueness, tampering, KDF bounds,
@@ -279,16 +254,10 @@ public/
   tweaks-panel.jsx      # Floating tweaks shell (theme, accent, density, layout)
   theme.js              # Applies the saved theme before first paint
   favicon.ico / favicon.png / manifest.json / robots.txt
-auth/
-  app.py                # Flask auth endpoint
-  test_app.py           # Auth and health smoke tests
-  requirements.txt
-  Dockerfile
 nginx.conf
 Dockerfile              # Node build stage, then nginx:alpine serving dist/
 docker-compose.yml / docker-compose.npm.yml
 package.json / package-lock.json
-.env.example
 test/
   vault-crypto.test.js  # node --test
   lib.test.js           # Period math and clipboard clearing
@@ -304,7 +273,6 @@ SECURITY.md
 - OTP secrets are stored AES-GCM encrypted in `localStorage`. The vault key is derived from your password at login and kept only as a non-extractable `CryptoKey` in a JS `useRef` — it is never persisted.
 - The vault is a v2 envelope `{"v":2,"kdf":"PBKDF2-SHA256","iter":600000,"salt","iv","ct"}`. Each vault write uses a new random 12-byte IV; the header is authenticated as AES-GCM associated data. Vaults from earlier versions (210 000 iterations, salt in `kr_salt`) are read and re-encrypted as v2 on the next login.
 - Exports are encrypted with the same envelope. Plaintext exports from earlier versions can still be imported.
-- nginx rate-limits `POST /keyring/api/auth` to 10 requests per minute (burst 5).
 - nginx sends this Content-Security-Policy on HTML responses:
 
   ```
@@ -312,8 +280,7 @@ SECURITY.md
   ```
 
   The Pages build embeds this policy without the HTTP-only frame directive. Scripts load only from the app's own origin: no inline scripts, no `eval`, no CDN. `style-src` keeps `'unsafe-inline'` for the inline `<style>` blocks and React `style` props.
-- Vault passwords are used locally. The optional legacy API stores a salted
-  scrypt verifier for its separate credential.
+- Vault passwords are used locally.
 - React and ReactDOM are vendored from npm (pinned in `package-lock.json`) instead of loaded from a CDN; Babel is not shipped.
 - nginx sends `X-Frame-Options: SAMEORIGIN`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: strict-origin-when-cross-origin` headers on all responses.
 - The legacy credential redirect is marked `noindex, nofollow` in its meta tags. `robots.txt` also disallows `/credential` and `/keyring/`.
