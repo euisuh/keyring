@@ -92,7 +92,7 @@ through browser history requires another unlock.
   still on the clipboard. Locking also attempts any pending clear.
 
 - To migrate from Aegis or 2FAS, choose an unencrypted JSON export and open it
-  through **Import vault**. Keyring validates the file before asking to replace
+  through **Import vault**. Keyring validates the file before asking to replace or merge
   the current vault. The confirmation prompt counts skipped entries, including
   HOTP, Steam, and TOTP entries with unsupported settings. A malformed TOTP
   record or a backup with no supported TOTP entries stops the import. Export
