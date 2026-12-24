@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const K = require('../public/keyring-crypto.jsx');
-const { loadVaultSession, saveVaultDraft, updateRecoveryUse } = require('../public/keyring-session.js');
+const { loadVaultSession, saveVaultDraft, updateRecoveryUse, mergeVault, retainDraft, mergeIntoStored, updateDraftList } = require('../public/keyring-session.js');
 
 const account = { id: 'a1', issuer: 'Example', account: 'alice', seed: 'JBSWY3DPEHPK3PXP', tone: 'slate', fav: false };
 const data = { accounts: [account], backups: [{ id: 'b1', issuer: 'Example', tone: 'slate', codes: ['one', 'two'], used: [] }] };
@@ -165,13 +165,36 @@ test('a mistyped replacement password leaves the stored vault byte-identical', a
   assert.equal(storage.getItem('kr_vault'), snapshot);
 });
 
-test('non-crypto errors preserve the unreadable vault and never invoke reset', async () => {
+test('non-crypto errors preserve the unreadable vault unless the user resets', async () => {
   const snapshot = '{malformed';
   const storage = fixture({ kr_vault: snapshot });
-  const reset = () => assert.fail('Corrupt data must not reach reset');
-  await assert.rejects(loadVaultSession(storage, newPassword, { reset, confirmPassword: newPassword, locks }),
+  await assert.rejects(loadVaultSession(storage, newPassword, { confirmPassword: newPassword, locks }),
     { message: 'Stored vault is unreadable.', unreadable: snapshot });
   assert.equal(storage.getItem('kr_vault'), snapshot);
+});
+
+test('unreadable vault resets only with matching recovery file', async () => {
+  for (const [snapshot, salt] of [['{malformed', null], ['{"v":2}', 'c2FsdA==']]) {
+    const entries = { kr_vault: snapshot };
+    if (salt) entries.kr_salt = salt;
+    const storage = fixture(entries);
+    const file = (over = {}) => JSON.stringify({ format: 'keyring-local-recovery', version: 1, vault: snapshot, salt, ...over });
+    const opts = (reset) => ({ reset, confirmPassword: newPassword, locks });
+    for (const bad of [undefined, '{}', file({ vault: 'other' }), file({ salt: 'other' })]) {
+      await assert.rejects(loadVaultSession(storage, newPassword, opts(() => bad)), /Select the recovery file/);
+      assert.equal(storage.getItem('kr_vault'), snapshot);
+    }
+    const session = await loadVaultSession(storage, newPassword, opts(() => file()));
+    assert.deepEqual(session.data, { accounts: [], backups: [] });
+    assert.deepEqual((await K.openVault(session.snapshot, session.base)).data, { accounts: [], backups: [] });
+  }
+});
+
+test('mergeVault ignores renamed labels when the secret and settings match', () => {
+  const { mergeVault } = require('../public/keyring-session.js');
+  const renamed = { ...account, id: 'r1', issuer: 'Renamed', account: 'alice@new' };
+  assert.equal(mergeVault(data, { accounts: [renamed] }).added, 0);
+  assert.equal(mergeVault(data, { accounts: [{ ...renamed, digits: 8 }] }).added, 1);
 });
 
 test('oversized legacy plaintext is cleaned up only after a verified replacement', async () => {
@@ -266,4 +289,85 @@ test('legacy plaintext remains exportable when storage has no room for ciphertex
   assert.equal(storage.getItem('kr_accounts'), accounts);
   assert.equal(storage.getItem('kr_backups'), backups);
   assert.equal(storage.getItem('kr_vault'), null);
+});
+
+test('mergeVault keeps existing IDs and order, appends only new identities', () => {
+  const { mergeVault } = require('../public/keyring-session.js');
+  const fresh = { id: 'x2', issuer: 'Other', account: 'bob', seed: 'GEZDGNBVGY3TQOJQ', tone: 'blue', fav: false };
+  const dupe = { ...account, id: 'zz', seed: 'jbsw y3dp ehpk 3pxp==' };
+  const clash = { id: 'a1', issuer: 'Third', account: 'carol', seed: 'MFRGGZDFMZTWQ2LK', tone: 'blue', fav: false };
+  const backups = [data.backups[0], { id: 'b2', issuer: 'Other', tone: 'slate', codes: ['x'], used: [] }];
+  const { data: merged, added } = mergeVault(data, { accounts: [dupe, fresh, clash], backups }, () => 'new-id');
+  assert.equal(added, 3);
+  assert.deepEqual(merged.accounts.map((a) => a.id), ['a1', 'x2', 'new-id']);
+  assert.deepEqual(merged.backups.map((b) => b.id), ['b1', 'b2']);
+  assert.equal(merged.accounts[0], data.accounts[0]);
+  K.sanitizeVault(merged);
+  assert.equal(mergeVault(merged, merged).added, 0);
+  const full = { accounts: Array.from({ length: 500 }, (_, i) => ({ ...account, id: `f${i}`, seed: 'JBSWY3DPEHPK3PXQ', account: `u${i}` })), backups: [] };
+  assert.throws(() => K.sanitizeVault(mergeVault(full, { accounts: [fresh] }).data), /Too many/);
+});
+
+test('mergeVault unions used recovery-code indexes for matching backups', () => {
+  const { mergeVault } = require('../public/keyring-session.js');
+  const local = { accounts: [], backups: [{ id: 'b1', issuer: 'X', tone: 'slate', codes: ['a', 'b', 'c'], used: [2] }] };
+  const incoming = { accounts: [], backups: [{ id: 'z', issuer: 'X', tone: 'slate', codes: ['a', 'b', 'c'], used: [0, 2] }] };
+  const { data: merged, added } = mergeVault(local, incoming);
+  assert.equal(added, 1);
+  assert.deepEqual(merged.backups.map((b) => [b.id, b.used]), [['b1', [0, 2]]]);
+  assert.equal(mergeVault(merged, incoming).added, 0);
+});
+
+const draftLocks = { request(name, callback) { assert.equal(name, 'keyring-recovery-drafts'); return callback(); } };
+
+test('auto-lock keeps the draft when the in-flight save hits a stale vault', async () => {
+  const storage = fixture({});
+  const session = await loadVaultSession(storage, newPassword, { locks, confirmPassword: newPassword });
+  await saveVaultDraft(storage, session.snapshot, data, session.params, () => true, locks);
+  const draft = { data: { accounts: [{ ...account, id: 'a2', issuer: 'Second' }], backups: [] } };
+  const saving = saveVaultDraft(storage, session.snapshot, draft.data, session.params, () => true, locks);
+  await assert.rejects(saving, /another tab/);
+  await retainDraft(storage, draft, session.params, saving, draftLocks);
+  const [kept] = JSON.parse(storage.getItem('kr_vault_draft'));
+  assert.deepEqual((await K.openVault(kept, session.base)).data, draft.data);
+  assert.doesNotMatch(storage.getItem('kr_vault_draft'), /JBSWY3DPEHPK3PXP/);
+});
+
+test('auto-lock writes no draft when the in-flight save succeeds', async () => {
+  const storage = fixture({});
+  const session = await loadVaultSession(storage, newPassword, { locks, confirmPassword: newPassword });
+  const saving = saveVaultDraft(storage, session.snapshot, data, session.params, () => true, locks);
+  await retainDraft(storage, { data }, session.params, saving, draftLocks);
+  assert.equal(storage.getItem('kr_vault_draft'), null);
+});
+
+test('updateDraftList removes the key when the list empties', async () => {
+  const storage = fixture({ kr_vault_draft: '["x"]' });
+  assert.deepEqual(await updateDraftList(storage, (items) => items.filter((i) => i !== 'x'), draftLocks), []);
+  assert.equal(storage.getItem('kr_vault_draft'), null);
+});
+
+test('mergeIntoStored carries pending additions onto the vault another tab saved', async () => {
+  const storage = fixture({});
+  const session = await loadVaultSession(storage, newPassword, { locks, confirmPassword: newPassword });
+  const other = { ...data, accounts: [...data.accounts, { ...account, id: 'a3', issuer: 'Other', seed: 'GEZDGNBVGY3TQOJQ' }] };
+  const stored = await saveVaultDraft(storage, session.snapshot, other, session.params, () => true, locks);
+  const mine = { accounts: [{ ...account, id: 'a4', issuer: 'Mine', seed: 'MFRGGZDFMZTWQ2LK' }], backups: [] };
+  const merged = await mergeIntoStored(storage, session.base, mine);
+  assert.equal(merged.snapshot, stored);
+  assert.equal(merged.added, 1);
+  assert.deepEqual(merged.data.accounts.map((a) => a.issuer), ['Example', 'Other', 'Mine']);
+  // The merged vault saves against the snapshot that was read, so a third write still loses.
+  await saveVaultDraft(storage, merged.snapshot, merged.data, merged.params, () => true, locks);
+  await assert.rejects(saveVaultDraft(storage, merged.snapshot, merged.data, merged.params, () => true, locks), /another tab/);
+});
+
+test('mergeIntoStored rejects a vault under a different password', async () => {
+  const storage = fixture({});
+  await loadVaultSession(storage, newPassword, { locks, confirmPassword: newPassword });
+  await assert.rejects(mergeIntoStored(storage, await K.passwordKey(oldPassword), data), { name: 'OperationError' });
+});
+
+test('mergeVault flags an account that is already in the vault', () => {
+  assert.equal(mergeVault(data, { accounts: [{ ...account, id: 'new', issuer: 'Renamed' }] }).added, 0);
 });

@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Restore an encrypted draft sealed under an older vault password by asking for that password.
+- Adding an account that is already in the vault (same secret and settings) shows "Already in vault".
+- "Reload and merge my changes" in the stale-tab banner merges pending additions into the other tab's vault.
+- Draft retention and stale-tab merge moved to `keyring-session.js` with unit tests.
+- CLI: `--help`, `--version`, and a `bin` entry so `npm link` installs `keyring`.
+- Neutral page title; labelled the clear-search button.
+
+- Unreadable or corrupt vaults can be reset after reselecting the downloaded recovery file.
+- Camera scan falls back to jsQR when `BarcodeDetector` lacks QR support.
+- Merge import dedupes by secret and OTP settings, ignoring renamed labels.
+- CLI accepts `keyring-local-recovery` files.
+
+- Offer camera QR scanning wherever `getUserMedia` exists; browsers without
+  `BarcodeDetector` (Safari/iOS, Firefox) decode frames with the vendored jsQR.
+- Show "Update ready — reload" when a new service worker is waiting; activation
+  is blocked while a save is pending.
+- Add a Merge choice to backup imports: keeps existing entries, appends only new ones.
 - Open recoverable vaults read-only when legacy records are invalid or plaintext
   migration runs out of browser storage.
 - Dismiss confirmations on lock, attempt clipboard clearing immediately on
@@ -10,7 +27,9 @@
 - Package the authenticator parsers and a synthetic conformance corpus for npm.
 - Accept non-canonical Base32 pad bits and raw plus signs in Google transfer URIs.
 - Smoke-test both staged release architectures (amd64, arm64) before promotion.
-- Note: the `legacy-auth` service (`auth/`) gates nothing; the frontend never calls it.
+- Remove the unused `legacy-auth` Flask service (`auth/`), its nginx routes,
+  Compose profile, CI job and `KEYRING_CREDENTIAL_HASH`. The frontend never
+  called it. The `/credential` redirect stays.
 
 - Import Google Authenticator transfer QR codes locally and check migration
   fixtures with `npm run test:interop`.

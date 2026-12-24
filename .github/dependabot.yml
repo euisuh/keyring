@@ -4,15 +4,11 @@ updates:
     directory: /
     schedule:
       interval: monthly
-  - package-ecosystem: pip
-    directory: /auth
-    schedule:
-      interval: monthly
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: monthly
   - package-ecosystem: docker
-    directories: [/, /auth]
+    directory: /
     schedule:
       interval: monthly

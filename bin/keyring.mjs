@@ -26,14 +26,31 @@ async function readPassword() {
   }
 }
 
+const USAGE = `Usage:
+  keyring ls --vault FILE
+  keyring code --vault FILE ACCOUNT
+  keyring export-uris --vault FILE
+  keyring --version | --help
+
+FILE is an encrypted Keyring export or recovery file. The vault password is read from stdin.`;
+
 async function main() {
   const { values, positionals } = parseArgs({
-    options: { vault: { type: 'string' } }, allowPositionals: true,
+    options: { vault: { type: 'string' }, help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' } },
+    allowPositionals: true,
   });
+  if (values.version) {
+    console.log(require('../package.json').version);
+    return;
+  }
+  if (values.help || positionals[0] === 'help') {
+    console.log(USAGE);
+    return;
+  }
   const [command, name] = positionals;
   if (!values.vault || !['code', 'ls', 'export-uris'].includes(command) ||
       positionals.length !== (command === 'code' ? 2 : 1)) {
-    throw new Error('Usage: keyring <ls|export-uris> --vault FILE or keyring code --vault FILE ACCOUNT');
+    throw new Error(USAGE);
   }
 
   const chunks = [];
@@ -42,8 +59,9 @@ async function main() {
   if (bytes.length > vault.MAX_RECOVERY_BYTES + 2048) throw new Error('Export is too large.');
   const text = bytes.toString('utf8');
   const envelope = JSON.parse(text);
-  if (envelope?.format !== 'keyring-export' || envelope.version !== 2 || !envelope.vault) {
-    throw new Error('Use a Keyring encrypted export.');
+  const recoveryFile = envelope?.format === 'keyring-local-recovery' && envelope.version === 1 && typeof envelope.vault === 'string';
+  if (!recoveryFile && (envelope?.format !== 'keyring-export' || envelope.version !== 2 || !envelope.vault)) {
+    throw new Error('Use a Keyring encrypted export or recovery file.');
   }
 
   const base = await vault.passwordKey(await readPassword());

@@ -1,6 +1,8 @@
 {
   "name": "keyring",
+  "version": "0.1.0",
   "private": true,
+  "bin": { "keyring": "bin/keyring.mjs" },
   "scripts": {
     "build": "node scripts/build.mjs",
     "test": "node --test test/*.test.js",
