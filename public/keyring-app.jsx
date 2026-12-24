@@ -218,15 +218,8 @@ function App() {
   };
 
   const updateDrafts = async (update) => {
-    const write = () => {
-      const key = 'kr_vault_draft';
-      const next = update(JSON.parse(localStorage.getItem(key) || '[]'));
-      if (next.length) localStorage.setItem(key, JSON.stringify(next));
-      else localStorage.removeItem(key);
-      if (vaultParams.current) setDrafts(next);
-    };
-    if (navigator.locks) await navigator.locks.request('keyring-recovery-drafts', write);
-    else write();
+    const next = await updateDraftList(localStorage, update);
+    if (vaultParams.current) setDrafts(next);
   };
 
   const handleSignOut = (automatic = false, discard = false) => {
@@ -242,10 +235,8 @@ function App() {
     }
     void clearCopiedSecret();
     if (automatic === true && draft && !draft.recovered) {
-      const params = vaultParams.current;
-      const keepDraft = () => sealVault(draft.data, params)
-        .then((envelope) => updateDrafts((items) => [...items, JSON.stringify(envelope)]));
-      const recovery = saving.current ? saving.current.catch(keepDraft) : keepDraft();
+      const recovery = retainDraft(localStorage, draft, vaultParams.current, saving.current)
+        .then((next) => { if (vaultParams.current) setDrafts(next); });
       void recovery.catch(() => {
         if (vaultParams.current) showToast('Browser storage could not retain the previous unsaved changes');
         else setLockNotice('Locked. Browser storage could not retain the unsaved changes.');
@@ -430,7 +421,13 @@ function App() {
       updateAccounts(accounts.filter((entry) => entry.id !== id), 'Account removed');
     });
   };
-  const addAcc = (acc) => { if (updateAccounts([acc, ...accounts], `${acc.issuer} added`)) setAdding(false); };
+  const addAcc = (acc) => {
+    const current = latestVault.current;
+    if (current && !mergeVault(current, { accounts: [acc] }).added) {
+      showToast('Already in vault');
+      setAdding(false);
+    } else if (updateAccounts([acc, ...accounts], `${acc.issuer} added`)) setAdding(false);
+  };
   const addMigratedAccounts = (entries) => {
     const current = latestVault.current;
     if (!current) return;
@@ -530,10 +527,11 @@ function App() {
       if (isActive()) setStale(localStorage.getItem('kr_vault') !== vaultLoaded.current);
     }} />;
 
-  const restoreDraft = async (draft) => {
+  const restoreDraft = async (draft, oldPassword) => {
     const session = active.current;
     try {
-      const { data } = await openVault(draft, baseKey.current);
+      const { data } = await openVault(draft, oldPassword === undefined ? baseKey.current : await passwordKey(oldPassword));
+      if (active.current === session) setImportRetry(null);
       if (active.current === session) confirm('Replace the current vault with this unsaved draft? Merge keeps the current vault and adds only entries from the draft.', () => {
         changeVault(data, 'Draft restored', { replace: true, recovered: draft });
       }, { label: 'Merge', run: () => {
@@ -543,8 +541,37 @@ function App() {
         if (!added) changeVault(current, 'Draft already in vault', { recovered: draft });
         else changeVault(next, `Merged ${added} draft entries`, { recovered: draft });
       } });
-    } catch {
-      if (active.current === session) showToast('Could not unlock this draft with the current vault password');
+    } catch (error) {
+      if (active.current !== session) return;
+      // Drafts sealed before a password change need the old password.
+      if (error.name === 'OperationError') {
+        setImportRetry({ draft, unlock: session, error: oldPassword === undefined ? '' : 'Could not open the draft with that password.' });
+      } else {
+        setImportRetry(null);
+        showToast('Could not read this draft');
+      }
+    }
+  };
+
+  const mergeStale = async () => {
+    const draft = pending.current, session = active.current;
+    if (!draft || saving.current || !baseKey.current) return;
+    try {
+      const merged = await mergeIntoStored(localStorage, baseKey.current, draft.data);
+      if (active.current !== session || pending.current !== draft) return;
+      const data = sanitizeVault(merged.data);
+      vaultLoaded.current = merged.snapshot;
+      vaultParams.current = merged.params;
+      legacyRecords.current = undefined;
+      latestVault.current = data;
+      pending.current = { ...draft, data, message: 'Merged your changes into the vault' };
+      setAccounts(data.accounts);
+      setBackups(data.backups);
+      setStale(false);
+      void persist();
+    } catch (error) {
+      if (active.current === session) showToast(error.name === 'OperationError' ?
+        'Could not open the changed vault. Lock and reopen it with its current password.' : error.message);
     }
   };
 
@@ -586,7 +613,7 @@ function App() {
           color: 'var(--text)', background: 'var(--surface-2)', border: '1px solid var(--border)', borderRadius: 7, outline: 'none' }}
         onFocus={(e) => { e.target.style.borderColor = 'var(--accent)'; e.target.style.boxShadow = '0 0 0 3px var(--accent-soft)'; }}
         onBlur={(e) => { e.target.style.borderColor = 'var(--border)'; e.target.style.boxShadow = 'none'; }} />
-      {query && <button onClick={() => setQuery('')} style={{ position: 'absolute', right: 8, top: 8, width: 24, height: 24, border: 'none', background: 'transparent', color: 'var(--text-3)', borderRadius: 7, display: 'grid', placeItems: 'center' }}><Icon d={I.x} size={15} /></button>}
+      {query && <button aria-label="Clear search" onClick={() => setQuery('')} style={{ position: 'absolute', right: 8, top: 8, width: 24, height: 24, border: 'none', background: 'transparent', color: 'var(--text-3)', borderRadius: 7, display: 'grid', placeItems: 'center' }}><Icon d={I.x} size={15} /></button>}
     </div>
   );
 
@@ -636,7 +663,9 @@ function App() {
         }), 'keyring-recovery')}>Download original vault</button>} {saveStatus} {stale && 'Vault changed in another tab.'}{' '}
         {saveStatus.startsWith('Unsaved') && !stale && <button onClick={persist}>Retry save</button>}{' '}
         {saveStatus.startsWith('Unsaved') && <button onClick={exportVault}>Export unsaved vault</button>}{' '}
+        {stale && pending.current && !saving.current && <button onClick={mergeStale}>Reload and merge my changes</button>}{' '}
         {stale && <button onClick={handleSignOut}>Lock and reopen vault</button>}
+        {stale && pending.current && <div>Merging keeps the other tab's vault and adds your new entries. Deletions and edits to existing entries do not carry over.</div>}
       </div>}
 
       {!user.guest && <div aria-live="polite" style={{ padding: '8px 18px' }}>
@@ -726,14 +755,15 @@ function App() {
         <button>Import selected entries</button>{' '}
         <button type="button" onClick={() => setSelection(null)}>Cancel</button>
       </form>}
-      {importRetry && <form role="dialog" aria-label={importRetry.verify ? "Verify backup" : "Encrypted import"} style={{ padding: 18 }} onSubmit={(event) => {
+      {importRetry && <form role="dialog" aria-label={importRetry.draft ? "Unlock draft" : importRetry.verify ? "Verify backup" : "Encrypted import"} style={{ padding: 18 }} onSubmit={(event) => {
         event.preventDefault();
         const input = event.currentTarget.elements.exportPassword;
         const password = input.value;
         input.value = '';
-        void importVault(importRetry.text, importRetry.unlock, password, importRetry.verify);
+        if (importRetry.draft) void restoreDraft(importRetry.draft, password);
+        else void importVault(importRetry.text, importRetry.unlock, password, importRetry.verify);
       }}>
-        <label>Export password <input name="exportPassword" type="password" autoComplete="off" required /></label>{' '}
+        <label>{importRetry.draft ? 'Password used when the draft was saved' : 'Export password'} <input name="exportPassword" type="password" autoComplete="off" required /></label>{' '}
         <button>Unlock export</button>{' '}
         <button type="button" onClick={() => setImportRetry(null)}>Cancel</button>
         {importRetry.error && <div role="alert">{importRetry.error}</div>}

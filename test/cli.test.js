@@ -79,3 +79,11 @@ test('CLI reads a keyring-local-recovery file', async (t) => {
   assert.equal(run.status, 0, run.stderr);
   assert.equal(JSON.parse(run.stdout).id, 'rec');
 });
+
+test('CLI prints help and version without a vault or password', () => {
+  const run = (...args) => spawnSync(process.execPath, ['bin/keyring.mjs', ...args], { encoding: 'utf8' });
+  assert.match(run('--help').stdout, /Usage:/);
+  assert.match(run('help').stdout, /export-uris/);
+  assert.equal(run('--version').stdout.trim(), require('../package.json').version);
+  assert.equal(run('--help').status, 0);
+});

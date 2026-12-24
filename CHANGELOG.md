@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Restore an encrypted draft sealed under an older vault password by asking for that password.
+- Adding an account that is already in the vault (same secret and settings) shows "Already in vault".
+- "Reload and merge my changes" in the stale-tab banner merges pending additions into the other tab's vault.
+- Draft retention and stale-tab merge moved to `keyring-session.js` with unit tests.
+- CLI: `--help`, `--version`, and a `bin` entry so `npm link` installs `keyring`.
+- Neutral page title; labelled the clear-search button.
+
 - Unreadable or corrupt vaults can be reset after reselecting the downloaded recovery file.
 - Camera scan falls back to jsQR when `BarcodeDetector` lacks QR support.
 - Merge import dedupes by secret and OTP settings, ignoring renamed labels.

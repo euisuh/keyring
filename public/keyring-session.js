@@ -147,4 +147,38 @@ function mergeVault(current, incoming, newId = () => crypto.randomUUID()) {
   };
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { loadVaultSession, saveVaultDraft, updateRecoveryUse, mergeVault };
+// Read-modify-write the encrypted draft list. Returns the new list.
+function updateDraftList(storage, update, locks = globalThis.navigator?.locks) {
+  const write = () => {
+    const next = update(JSON.parse(storage.getItem('kr_vault_draft') || '[]'));
+    if (next.length) storage.setItem('kr_vault_draft', JSON.stringify(next));
+    else storage.removeItem('kr_vault_draft');
+    return next;
+  };
+  return locks ? locks.request('keyring-recovery-drafts', write) : write();
+}
+
+// Auto-lock path: an in-flight save that fails (e.g. "Vault changed in another tab")
+// must not lose the pending edits, so they are sealed into the draft list.
+// If the save succeeds the data is already stored and no draft is written.
+function retainDraft(storage, draft, params, saving, locks) {
+  const keep = () => sessionCrypto.sealVault(draft.data, params)
+    .then((envelope) => updateDraftList(storage, (items) => [...items, JSON.stringify(envelope)], locks));
+  return saving ? saving.catch(keep) : keep();
+}
+
+// Stale-tab recovery: open the vault another tab stored and merge pending edits into it.
+// Does not write; the caller adopts the result and persists it. Deletions and edits
+// to existing entries are not carried over (an edited entry merges in as a new one).
+async function mergeIntoStored(storage, baseKey, pendingData) {
+  const snapshot = storage.getItem('kr_vault');
+  if (snapshot === null) throw new Error('No stored vault to merge into.');
+  const opened = await sessionCrypto.openVault(snapshot, baseKey, undefined, sessionCrypto.MAX_RECOVERY_BYTES);
+  if (opened.legacy) throw new Error('Stored vault uses a legacy format. Lock and reopen it first.');
+  const { data, added } = mergeVault(opened.data, pendingData);
+  return { data, added, snapshot, params: opened.params };
+}
+
+if (typeof module !== 'undefined' && module.exports) module.exports = {
+  loadVaultSession, saveVaultDraft, updateRecoveryUse, mergeVault, updateDraftList, retainDraft, mergeIntoStored,
+};

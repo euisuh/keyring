@@ -112,6 +112,7 @@ Use Node.js 22 or newer with an encrypted Keyring export. The CLI prompts for
 the password without echoing it and can also read it from standard input.
 
 ```sh
+node bin/keyring.mjs --help   # usage; --version prints the version. `npm link` installs `keyring`.
 node bin/keyring.mjs ls --vault export.json
 node bin/keyring.mjs code --vault export.json GitHub
 node bin/keyring.mjs export-uris --vault export.json
@@ -209,6 +210,11 @@ npm ci
 npm test
 ```
 
+Other Node suites: `test/vault-session.test.js` (unlock, rotation, reset, merge, drafts, stale-tab
+merge), `test/migration.test.js` and `test/totp.test.js` (importers, RFC vectors),
+`test/cli.test.js` (CLI), `test/lib.test.js`, plus `interop/conformance.test.js`
+for the packaged corpus.
+
 The interoperability tests cover all Appendix B vectors across three
 algorithms, leading zeros, Base32 encoding, provisioning URIs, and a 60-second
 period. GitHub Actions also builds both images, runs `nginx -t`, and checks the
@@ -240,6 +246,13 @@ python3 test/browser.py
   workflows/
     test.yml             # Tests, build, nginx and Compose smoke checks
     release.yml          # Tagged container releases
+bin/
+  keyring.mjs           # CLI: ls, code, export-uris against an encrypted export
+interop/                # Dependency-free importers + conformance corpus (see interop/README.md)
+docs/
+  architecture.md / interoperability.md
+test/
+  *.test.js             # Node tests; browser.py is the Playwright suite; fixtures/interop/ holds synthetic backups
 scripts/
   build.mjs             # Precompile JSX + vendor browser libraries into dist/
 public/
@@ -248,6 +261,8 @@ public/
   credential/
     index.html          # Legacy credential URL
   keyring-crypto.jsx    # Vault envelope: PBKDF2 + AES-GCM, import/export (plain JS, Node-testable)
+  keyring-session.js    # Unlock, save, draft retention, merge (shared with Node tests)
+  keyring-import.js / keyring-migration.js  # Aegis, 2FAS, Google Authenticator parsers
   keyring-totp.js       # Base32, RFC 6238, and provisioning URIs
   keyring-lib.jsx       # Shared icons, components, clipboard auto-clear
   keyring-app.jsx       # Root vault app — auth routing, account list, vault persistence

@@ -181,6 +181,40 @@ class BrowserTest(unittest.TestCase):
             expect(page.get_by_text("Keep", exact=True)).to_have_count(1)
             expect(page.get_by_text("Added", exact=True)).to_have_count(1)
 
+    def add_uri(self, page, issuer):
+        page.get_by_title("Add account").click()
+        page.get_by_placeholder("JBSW Y3DP EHPK 3PXP").fill(f"otpauth://totp/{issuer}:alice?secret=JBSWY3DPEHPK3PXP")
+        page.get_by_role("button", name="Add to vault").click()
+
+    def test_adding_the_same_account_twice_is_rejected(self):
+        with sync_playwright() as playwright:
+            page = self.open_context(playwright).new_page()
+            page.goto(self.url)
+            self.unlock(page)
+            self.add_uri(page, "Once")
+            expect(page.get_by_text("Once added", exact=True)).to_be_visible()
+            self.add_uri(page, "Twice")
+            expect(page.get_by_text("Already in vault", exact=True)).to_be_visible()
+            expect(page.get_by_text("Twice", exact=True)).to_have_count(0)
+
+    def test_stale_tab_can_merge_pending_changes(self):
+        with sync_playwright() as playwright:
+            context = self.open_context(playwright)
+            first = context.new_page()
+            second = context.new_page()
+            first.goto(self.url)
+            self.unlock(first)
+            second.goto(self.url)
+            self.unlock(second)
+            self.add_uri(first, "First")
+            expect(first.get_by_text("First added", exact=True)).to_be_visible()
+            self.add_uri(second, "Second")
+            expect(second.get_by_role("status")).to_contain_text("Vault changed in another tab.")
+            second.get_by_role("button", name="Reload and merge my changes").click()
+            expect(second.get_by_text("Second", exact=True)).to_be_visible()
+            expect(second.get_by_text("First", exact=True)).to_be_visible()
+            expect(second.get_by_role("button", name="Reload and merge my changes")).to_have_count(0)
+
     def test_stale_write_retained_after_timed_lock(self):
         with sync_playwright() as playwright:
             context = self.open_context(playwright)
