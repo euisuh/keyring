@@ -42,8 +42,9 @@ async function main() {
   if (bytes.length > vault.MAX_RECOVERY_BYTES + 2048) throw new Error('Export is too large.');
   const text = bytes.toString('utf8');
   const envelope = JSON.parse(text);
-  if (envelope?.format !== 'keyring-export' || envelope.version !== 2 || !envelope.vault) {
-    throw new Error('Use a Keyring encrypted export.');
+  const recoveryFile = envelope?.format === 'keyring-local-recovery' && envelope.version === 1 && typeof envelope.vault === 'string';
+  if (!recoveryFile && (envelope?.format !== 'keyring-export' || envelope.version !== 2 || !envelope.vault)) {
+    throw new Error('Use a Keyring encrypted export or recovery file.');
   }
 
   const base = await vault.passwordKey(await readPassword());

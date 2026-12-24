@@ -15,7 +15,7 @@ Try the sample vault locally at `/keyring/?demo=1` after starting Keyring.
 ## Features
 
 - **RFC 6238 TOTP** — SHA-1, SHA-256 and SHA-512, six or eight digits, and a per-account period
-- **OTP provisioning** — enter a Base32 secret, paste an `otpauth://totp/` URI, or upload a QR image. Camera scanning is available on browsers with `BarcodeDetector`. QR decoding runs locally.
+- **OTP provisioning** — enter a Base32 secret, paste an `otpauth://totp/` URI, or upload a QR image. Camera scanning uses `BarcodeDetector` where it supports QR codes and falls back to jsQR elsewhere. QR decoding runs locally.
 - **AES-GCM-256 vault** — PBKDF2-HMAC-SHA-256 (600 000 iterations, 16-byte random salt) → AES-GCM-256 with a fresh 12-byte random IV per save and the header bound as associated data. Stored as a versioned JSON envelope in `localStorage`; see [SECURITY.md](SECURITY.md)
 - **Backup codes** — per-service recovery code sets with tap-to-copy and used-state tracking
 - **Import and export** — encrypted JSON backup and restore; older plaintext exports still import. Writable vault limits are 4 MiB, 500 accounts, 100 recovery-code sets, and 100 codes per set. Encrypted recovery supports selective import.
@@ -74,7 +74,9 @@ through browser history requires another unlock.
   encrypted backup while the vault is open. The original data remains
   plaintext until a replacement saves successfully.
 - If the stored vault is unreadable, download its recovery file from the
-  unlock screen to preserve the original encrypted data.
+  unlock screen to preserve the original encrypted data. To start over, enter a
+  new password and confirmation, select that file, and choose reset; the
+  unreadable vault is replaced with an empty one.
 - To rehearse recovery, choose **Verify backup** in the vault menu and select
   an encrypted Keyring backup. Enter its password if prompted. Keyring checks
   whether the backup opens and whether its ordered account and recovery records,
@@ -210,7 +212,7 @@ npm test
 The interoperability tests cover all Appendix B vectors across three
 algorithms, leading zeros, Base32 encoding, provisioning URIs, and a 60-second
 period. GitHub Actions also builds both images, runs `nginx -t`, and checks the
-Compose health, redirect, and auth responses (200, 401, 429). [RFC 6238](https://www.rfc-editor.org/rfc/rfc6238.html) · [Key URI Format](https://github.com/google/google-authenticator/wiki/Key-Uri-Format)
+Compose health and the `/keyring?demo=1` redirect. [RFC 6238](https://www.rfc-editor.org/rfc/rfc6238.html) · [Key URI Format](https://github.com/google/google-authenticator/wiki/Key-Uri-Format)
 
 The [authenticator compatibility report](docs/interoperability.md) lists
 reproducible migration checks and links to synthetic fixtures. Run the offline

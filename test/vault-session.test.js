@@ -165,13 +165,36 @@ test('a mistyped replacement password leaves the stored vault byte-identical', a
   assert.equal(storage.getItem('kr_vault'), snapshot);
 });
 
-test('non-crypto errors preserve the unreadable vault and never invoke reset', async () => {
+test('non-crypto errors preserve the unreadable vault unless the user resets', async () => {
   const snapshot = '{malformed';
   const storage = fixture({ kr_vault: snapshot });
-  const reset = () => assert.fail('Corrupt data must not reach reset');
-  await assert.rejects(loadVaultSession(storage, newPassword, { reset, confirmPassword: newPassword, locks }),
+  await assert.rejects(loadVaultSession(storage, newPassword, { confirmPassword: newPassword, locks }),
     { message: 'Stored vault is unreadable.', unreadable: snapshot });
   assert.equal(storage.getItem('kr_vault'), snapshot);
+});
+
+test('unreadable vault resets only with matching recovery file', async () => {
+  for (const [snapshot, salt] of [['{malformed', null], ['{"v":2}', 'c2FsdA==']]) {
+    const entries = { kr_vault: snapshot };
+    if (salt) entries.kr_salt = salt;
+    const storage = fixture(entries);
+    const file = (over = {}) => JSON.stringify({ format: 'keyring-local-recovery', version: 1, vault: snapshot, salt, ...over });
+    const opts = (reset) => ({ reset, confirmPassword: newPassword, locks });
+    for (const bad of [undefined, '{}', file({ vault: 'other' }), file({ salt: 'other' })]) {
+      await assert.rejects(loadVaultSession(storage, newPassword, opts(() => bad)), /Select the recovery file/);
+      assert.equal(storage.getItem('kr_vault'), snapshot);
+    }
+    const session = await loadVaultSession(storage, newPassword, opts(() => file()));
+    assert.deepEqual(session.data, { accounts: [], backups: [] });
+    assert.deepEqual((await K.openVault(session.snapshot, session.base)).data, { accounts: [], backups: [] });
+  }
+});
+
+test('mergeVault ignores renamed labels when the secret and settings match', () => {
+  const { mergeVault } = require('../public/keyring-session.js');
+  const renamed = { ...account, id: 'r1', issuer: 'Renamed', account: 'alice@new' };
+  assert.equal(mergeVault(data, { accounts: [renamed] }).added, 0);
+  assert.equal(mergeVault(data, { accounts: [{ ...renamed, digits: 8 }] }).added, 1);
 });
 
 test('oversized legacy plaintext is cleaned up only after a verified replacement', async () => {

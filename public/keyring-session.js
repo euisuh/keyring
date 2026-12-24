@@ -19,20 +19,26 @@ async function loadVaultSession(storage, password, { oldPassword, confirmPasswor
   let raw = { accounts: [], backups: [] };
   let params;
   let legacyRecords;
+  // Replacing a vault needs the user's own downloaded copy of exactly what is stored.
+  const verifyReset = async () => {
+    const text = await reset(stored, salt);
+    let file;
+    try { file = JSON.parse(text); } catch {}
+    if (file?.format !== 'keyring-local-recovery' || file.version !== 1 ||
+        file.vault !== stored || file.salt !== salt) {
+      throw Object.assign(new Error('Select the recovery file downloaded for this vault.'), { recovery: true });
+    }
+  };
+  let resetVerified = false;
   if (stored !== null) {
     let opened;
     try {
       opened = await sessionCrypto.openVault(stored, unlockBase, salt, sessionCrypto.MAX_RECOVERY_BYTES);
     } catch (error) {
-      if (error.name !== 'OperationError') throw unreadableVault(stored, salt);
+      if (error.name !== 'OperationError' && !reset) throw unreadableVault(stored, salt);
       if (reset) {
-        const text = await reset(stored, salt);
-        let file;
-        try { file = JSON.parse(text); } catch {}
-        if (file?.format !== 'keyring-local-recovery' || file.version !== 1 ||
-            file.vault !== stored || file.salt !== salt) {
-          throw Object.assign(new Error('Select the recovery file downloaded for this vault.'), { recovery: true });
-        }
+        await verifyReset();
+        resetVerified = true;
       } else {
         throw Object.assign(new Error(oldPassword ? 'Could not unlock with the old vault password.' :
           'Incorrect password. Try again or enter your old vault password to change it.'), { recovery: true });
@@ -56,10 +62,14 @@ async function loadVaultSession(storage, password, { oldPassword, confirmPasswor
   let recovery;
   try { recovery = sessionCrypto.recoverVault(raw); }
   catch (error) {
-    if (stored !== null) {
+    if (stored !== null && reset && !resetVerified) {
+      await verifyReset();
+      resetVerified = true;
+      recovery = sessionCrypto.recoverVault({ accounts: [], backups: [] });
+    } else if (stored !== null) {
       throw unreadableVault(stored, salt, 'Vault contains invalid records. The original vault was preserved.');
     }
-    throw error;
+    else throw error;
   }
   const { data, skipped, repaired } = recovery;
   let { readOnly } = recovery;
@@ -104,8 +114,8 @@ function updateRecoveryUse(data, id, index, code, used) {
 
 // Append incoming accounts/backups that are not already in `current`. Existing entries keep their IDs and order.
 function mergeVault(current, incoming, newId = () => crypto.randomUUID()) {
-  const accountKey = ({ issuer, account, seed, algorithm = 'SHA1', digits = 6, period = 30 }) =>
-    JSON.stringify([issuer, account, seed.replace(/\s/g, '').replace(/=+$/, '').toUpperCase(), algorithm, digits, period]);
+  const accountKey = ({ seed, algorithm = 'SHA1', digits = 6, period = 30 }) =>
+    JSON.stringify([seed.replace(/\s/g, '').replace(/=+$/, '').toUpperCase(), algorithm, digits, period]);
   const backupKey = ({ issuer, codes }) => JSON.stringify([issuer, codes.map(String)]);
   const ids = new Set([...current.accounts, ...current.backups].map((entry) => entry.id));
   const append = (existing, extra, key) => {

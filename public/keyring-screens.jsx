@@ -259,10 +259,18 @@ function AddModal({ onClose, onSave, onMigration, onConfirm, initial }) {
         preview.srcObject = stream;
         await preview.play();
         // Safari/iOS and Firefox lack BarcodeDetector; fall back to jsQR on a downscaled frame.
-        const detector = 'BarcodeDetector' in window ? new BarcodeDetector({ formats: ['qr_code'] }) : null;
+        // Some Chromium builds expose BarcodeDetector without QR support.
+        let detector = null;
+        try {
+          if ('BarcodeDetector' in window && (await BarcodeDetector.getSupportedFormats()).includes('qr_code')) {
+            detector = new BarcodeDetector({ formats: ['qr_code'] });
+          }
+        } catch {}
         const canvas = document.createElement('canvas');
         const decode = async () => {
-          if (detector) return (await detector.detect(preview))[0]?.rawValue;
+          if (detector) {
+            try { return (await detector.detect(preview))[0]?.rawValue; } catch { detector = null; }
+          }
           const { videoWidth: w, videoHeight: h } = preview;
           if (!w || !h) return;
           const scale = Math.min(1, 1000 / Math.max(w, h));
@@ -501,8 +509,7 @@ function UnlockForm({ onUnlock, onDemo, notice, creating, onDownloadUnreadable }
         setUnreadable(error.unreadable === undefined ? null : {
           format: 'keyring-local-recovery', version: 1, vault: error.unreadable, salt: error.salt,
         });
-        if (error.unreadable !== undefined) setRecovery(false);
-        else if (error.recovery) setRecovery(true);
+        if (error.unreadable !== undefined || error.recovery) setRecovery(true);
       }
     } finally {
       request.current = null;

@@ -65,3 +65,17 @@ test('portable URI export preserves exact seed bytes and TOTP settings', () => {
   assert.deepEqual({ ...parsed, seed: base32Decode(parsed.seed) },
     { ...account, seed: base32Decode(account.seed) });
 });
+
+test('CLI reads a keyring-local-recovery file', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'keyring-cli-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const password = 'cli-test-fixture';
+  const params = await K.newVaultKey(await K.passwordKey(password));
+  const entry = { id: 'rec', issuer: 'Example', account: 'alice', seed: 'JBSWY3DPEHPK3PXP' };
+  const vault = JSON.stringify(await K.sealVault({ accounts: [entry], backups: [] }, params));
+  const path = join(dir, 'recovery.json');
+  await writeFile(path, JSON.stringify({ format: 'keyring-local-recovery', version: 1, vault, salt: params.salt ?? null }));
+  const run = spawnSync(process.execPath, ['bin/keyring.mjs', 'ls', '--vault', path], { input: password + '\n', encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(JSON.parse(run.stdout).id, 'rec');
+});

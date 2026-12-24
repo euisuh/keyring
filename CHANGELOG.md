@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Unreadable or corrupt vaults can be reset after reselecting the downloaded recovery file.
+- Camera scan falls back to jsQR when `BarcodeDetector` lacks QR support.
+- Merge import dedupes by secret and OTP settings, ignoring renamed labels.
+- CLI accepts `keyring-local-recovery` files.
+
 - Offer camera QR scanning wherever `getUserMedia` exists; browsers without
   `BarcodeDetector` (Safari/iOS, Firefox) decode frames with the vendored jsQR.
 - Show "Update ready — reload" when a new service worker is waiting; activation

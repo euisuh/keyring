@@ -298,6 +298,25 @@ class BrowserTest(unittest.TestCase):
             expect(page.get_by_text("No accounts yet")).to_be_visible()
             self.assertNotEqual(page.evaluate("localStorage.kr_vault"), original)
 
+    def test_unreadable_vault_resets_with_recovery_file(self):
+        with sync_playwright() as playwright:
+            page = self.open_context(playwright).new_page()
+            page.goto(self.url)
+            self.unlock(page)
+            page.evaluate("localStorage.kr_vault = '{malformed'")
+            page.reload()
+            self.submit(page, "new-password")
+            expect(page.get_by_role("alert")).to_contain_text("unreadable")
+            reset = "Download recovery or verify and reset"
+            with page.expect_download() as recovery:
+                self.submit(page, "new-password", button=reset)
+            path = recovery.value.path()
+            self.assertEqual(page.evaluate("localStorage.kr_vault"), "{malformed")
+            page.get_by_label("Downloaded recovery file").set_input_files(path)
+            self.submit(page, "new-password", button=reset)
+            expect(page.get_by_text("No accounts yet")).to_be_visible()
+            self.assertNotEqual(page.evaluate("localStorage.kr_vault"), "{malformed")
+
     def test_edit_secret_retains_provisioned_settings(self):
         with sync_playwright() as playwright:
             page = self.open_context(playwright).new_page()
