@@ -132,9 +132,18 @@ function mergeVault(current, incoming, newId = () => crypto.randomUUID()) {
   };
   const accounts = append(current.accounts, incoming.accounts, accountKey);
   const backups = append(current.backups, incoming.backups, backupKey);
+  // Matching backups: union the used-code indexes so a burned code never reverts to unused.
+  let usedMerged = 0;
+  const merged = current.backups.map((entry) => {
+    const twin = (incoming.backups ?? []).find((other) => backupKey(other) === backupKey(entry));
+    const extra = (twin?.used ?? []).filter((i) => !entry.used.includes(i));
+    if (!extra.length) return entry;
+    usedMerged += 1;
+    return { ...entry, used: [...entry.used, ...extra].sort((a, b) => a - b) };
+  });
   return {
-    data: { ...current, accounts: [...current.accounts, ...accounts], backups: [...current.backups, ...backups] },
-    added: accounts.length + backups.length,
+    data: { ...current, accounts: [...current.accounts, ...accounts], backups: [...merged, ...backups] },
+    added: accounts.length + backups.length + usedMerged,
   };
 }
 

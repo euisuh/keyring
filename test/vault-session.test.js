@@ -307,3 +307,13 @@ test('mergeVault keeps existing IDs and order, appends only new identities', () 
   const full = { accounts: Array.from({ length: 500 }, (_, i) => ({ ...account, id: `f${i}`, seed: 'JBSWY3DPEHPK3PXQ', account: `u${i}` })), backups: [] };
   assert.throws(() => K.sanitizeVault(mergeVault(full, { accounts: [fresh] }).data), /Too many/);
 });
+
+test('mergeVault unions used recovery-code indexes for matching backups', () => {
+  const { mergeVault } = require('../public/keyring-session.js');
+  const local = { accounts: [], backups: [{ id: 'b1', issuer: 'X', tone: 'slate', codes: ['a', 'b', 'c'], used: [2] }] };
+  const incoming = { accounts: [], backups: [{ id: 'z', issuer: 'X', tone: 'slate', codes: ['a', 'b', 'c'], used: [0, 2] }] };
+  const { data: merged, added } = mergeVault(local, incoming);
+  assert.equal(added, 1);
+  assert.deepEqual(merged.backups.map((b) => [b.id, b.used]), [['b1', [0, 2]]]);
+  assert.equal(mergeVault(merged, incoming).added, 0);
+});

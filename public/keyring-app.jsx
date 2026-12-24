@@ -98,6 +98,7 @@ function App() {
   const [confirmation, setConfirmation] = React.useState(null);
   const [update, setUpdate] = React.useState(null);
   React.useEffect(() => {
+    if (window.krWaiting) setUpdate(window.krWaiting);
     const onUpdate = (event) => setUpdate(event.detail);
     window.addEventListener('kr-update', onUpdate);
     return () => window.removeEventListener('kr-update', onUpdate);
@@ -533,9 +534,15 @@ function App() {
     const session = active.current;
     try {
       const { data } = await openVault(draft, baseKey.current);
-      if (active.current === session) confirm('Replace the current vault with this unsaved draft?', () => {
+      if (active.current === session) confirm('Replace the current vault with this unsaved draft? Merge keeps the current vault and adds only entries from the draft.', () => {
         changeVault(data, 'Draft restored', { replace: true, recovered: draft });
-      });
+      }, { label: 'Merge', run: () => {
+        const current = latestVault.current;
+        if (!current) return;
+        const { data: next, added } = mergeVault(current, data);
+        if (!added) changeVault(current, 'Draft already in vault', { recovered: draft });
+        else changeVault(next, `Merged ${added} draft entries`, { recovered: draft });
+      } });
     } catch {
       if (active.current === session) showToast('Could not unlock this draft with the current vault password');
     }
@@ -898,6 +905,7 @@ function Empty({ query }) {
   const sw = navigator.serviceWorker;
   sw?.register('./service-worker.js').then((registration) => {
     const announce = () => {
+      if (registration.waiting && sw.controller) window.krWaiting = registration.waiting;
       if (registration.waiting && sw.controller) window.dispatchEvent(new CustomEvent('kr-update', { detail: registration.waiting }));
     };
     announce();
