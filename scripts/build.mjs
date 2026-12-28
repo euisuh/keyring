@@ -35,8 +35,19 @@ await build({
 });
 
 mkdirSync('dist/vendor');
-cpSync('node_modules/react/umd/react.production.min.js', 'dist/vendor/react.production.min.js');
-cpSync('node_modules/react-dom/umd/react-dom.production.min.js', 'dist/vendor/react-dom.production.min.js');
+// React 19 ships no UMD files; bundle one classic script that sets the same globals.
+await build({
+  stdin: {
+    contents: "window.React = require('react'); window.ReactDOM = { ...require('react-dom'), ...require('react-dom/client') };",
+    resolveDir: '.',
+  },
+  outfile: 'dist/vendor/react.production.min.js',
+  bundle: true,
+  minify: true,
+  define: { 'process.env.NODE_ENV': '"production"' },
+  target: 'es2020',
+  logLevel: 'warning',
+});
 cpSync('node_modules/jsqr/dist/jsQR.js', 'dist/vendor/jsQR.js');
 cpSync('node_modules/jsqr/LICENSE', 'dist/vendor/jsQR.LICENSE.txt');
 
