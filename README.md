@@ -174,7 +174,7 @@ The browser never compiles JSX. `npm run build` (`scripts/build.mjs`) does this:
    `es2020`, `"use strict"` banner) to `dist/<name>.js`. Files are not bundled;
    they stay separate classic scripts that share globals, loaded in order by
    the HTML.
-3. Copies React 18.3.1 UMD and jsQR from `node_modules` to `dist/vendor/`.
+3. Bundles React 19 into one script and copies jsQR into `dist/vendor/`.
 4. Versions the service worker cache with a hash of the app files. The Pages build also embeds the CSP.
 
 Versions are pinned in `package.json` and `package-lock.json`. The `Dockerfile`
